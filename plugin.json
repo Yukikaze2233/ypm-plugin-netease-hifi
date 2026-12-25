@@ -1,7 +1,7 @@
 {
   "id": "yukikaze.netease-hifi",
   "name": "网易云音乐 · Hi-Fi 混合源",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "author": "Yukikaze2233",
   "repository": "https://github.com/Yukikaze2233/ypm-plugin-netease-hifi",
   "minAppVersion": "3.2.0",
@@ -177,14 +177,14 @@
       "label": "跨平台歌曲搜索",
       "type": "boolean",
       "default": "",
-      "help": "同时向 GD 发送搜索词，补充 JOOX 和哔哩哔哩的结果。右键可在原平台打开。"
+      "help": "同时向 GD 搜索 JOOX、哔哩哔哩和网易云。输入 gd: 加搜索词只查 GD，右键可在原平台打开。"
     },
     {
       "key": "intlSearch",
       "label": "国际曲库搜索",
       "type": "boolean",
       "default": "",
-      "help": "将歌曲搜索词同时发送给 Apple Music 美区、日区和 Deezer，结果可右键在原平台打开。"
+      "help": "将歌曲搜索词发给 Apple Music 美区、日区和 Deezer。含汉字时也查港区和台湾地区。右键可在原平台打开。"
     },
     {
       "key": "gdLibrary",

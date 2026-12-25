@@ -30,11 +30,23 @@ Automatic lookup checks up to 50 catalog results and ten cloud pages. A partial 
 
 ## Cross-platform song search
 
-Enable **Cross-platform song search** to send submitted song queries to GD Studio. Up to four JOOX and four Bilibili listings appear after the first five NetEase tracks, even if NetEase has no matches. Right-click a listing to open the original site or copy its link. Listening is subject to the source platform's permissions.
+Enable **Cross-platform song search** and enter a song, artist or `song - artist`. The plugin queries NetEase and [GD Studio](https://music-api.gdstudio.xyz/api.php) (JOOX, Bilibili and NetEase). Matches from other catalogs appear in the first five songs on **All**. Use **Load more** on **Songs** for additional results. Each batch includes up to 30 discoveries. The count shows loaded rows when the full total is unknown.
 
-Use `joox: Beethoven`, `bili: Beethoven` or `netease: Beethoven` to search just one catalog, even when mixed search is off. External metadata stays in memory for five minutes. Regular suggestions, albums, artists and playlists still come from NetEase. NetEase results remain available if GD rate-limits searches.
+**International catalog search** sends submitted song queries to Apple Music US and Japan and to Deezer. Queries containing Han characters also search Apple Music Hong Kong and Taiwan. Both search options are independent.
 
-**International catalog search** also sends submitted song queries to Apple Music US, Apple Music Japan and Deezer. Use `apple:`, `jp:`, `hk:` or `deezer:` followed by a query for individual catalogs. The prefixes `qq:`, `kuwo:`, `spotify:`, `yt:`, `tidal:` and `qobuz:` create links to the provider's search page. Right-click to open the page. External catalog entries are for discovery only.
+| Example | Catalogs |
+| --- | --- |
+| `gd: Beethoven` | Only GD Studio’s three supported sources |
+| `gdn:`, `joox:`, `bili:` followed by a query | Only NetEase, JOOX or Bilibili via GD Studio |
+| `ext: Beethoven` | JOOX, Bilibili and the international catalogs, excluding NetEase |
+| `netease: Beethoven` | Official NetEase search only |
+| `apple:`, `jp:`, `hk:`, `tw:` followed by a query | Apple Music US, Japan, Hong Kong or Taiwan |
+| `deezer: Beethoven` | Deezer only |
+| `qq:`, `kuwo:`, `spotify:`, `yt:`, `tidal:`, `qobuz:` followed by a query | Right-click to open the provider's search page |
+
+Explicit prefixes work even with mixed search disabled. Regular suggestions, albums, artists and playlists still come from NetEase. Catalog responses are cached in memory for five minutes. Provider availability, page limits and rate limits affect coverage. Other providers can still return results when GD is unavailable.
+
+Search compares song and artist names across common simplified and traditional Chinese variants while preserving original spelling and version tags. Mixed search favors playable NetEase matches. Gray entries with a platform label are discovery links. Right-click to open the original site or copy its link. Listening is subject to that platform’s permissions.
 
 If you own a separate copy, choose **Personal library in GD mode** and configure your Subsonic, Jellyfin or WebDAV server. With the unavailable-track option enabled, the plugin can match your files when NetEase returns only a preview or no stream. This library is optional and disabled by default. These restricted tracks generate no GD playback requests.
 

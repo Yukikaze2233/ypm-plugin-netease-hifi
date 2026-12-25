@@ -1027,15 +1027,182 @@ test("跨库搜索合并目录、去重，下一页偏移量与总数不受外�
   const first = await r.plugin.search({ query });
   assert.equal(first.tracks.length, 52);
   assert.equal(first.total, 102);
-  assert.equal(first.tracks[5].id, "gd:joox:fixture+A==");
-  assert.ok(first.tracks[5].unavailable && first.tracks[6].unavailable);
-  assert.match(first.tracks[6].name, /Bilibili/);
+  assert.deepEqual(json(first.tracks.slice(0,5)).map(x => x.id), ["1","gd:joox:fixture+A==","2","gd:bilibili:BV1234567890","3"]);
+  assert.ok(first.tracks[1].unavailable && first.tracks[3].unavailable);
+  assert.match(first.tracks[3].name, /Bilibili/);
   const second = await r.plugin.search({ query, offset: first.tracks.length });
   assert.equal(second.tracks[0].id, "51");
   assert.equal(second.total, 102);
   assert.equal(second.more, false);
   await r.plugin.search({ query });
-  assert.equal(gdCalls(r).length, 2);
+  assert.equal(gdCalls(r).length, 3);
+});
+
+test("gd 前缀只查 GD 三个目录，跨库查询复用缓存并保留网易云原生记录", async () => {
+  const r = await runtime({ gdSearch:"true", intlSearch:"true" });
+  r.env.reply = url => {
+    if (url.startsWith(gdApi)) {
+      const source = new URL(url).searchParams.get("source");
+      if (source === "joox") return [jooxRow];
+      if (source === "bilibili") return [biliRow];
+      return [
+        {source,id:"45",name:"Original",artist:["Band"]},
+        {source,id:"46",name:"Another",artist:["Band"]},
+        {source,id:"42&bad=1",name:"Bad"},
+        {...jooxRow,id:"47",name:"Wrong source"},
+      ];
+    }
+    if (url.includes("itunes.apple.com")) return {results:[]};
+    if (url.includes("deezer.com")) return {data:[]};
+    return {code:200,result:{songs:[{id:45,name:"Original title",ar:[{name:"Band"}]}],songCount:1}};
+  };
+  const query = "GD：Band";
+  await r.plugin.suggest({query});
+  for (const kind of ["artists","albums","playlists"]) await r.plugin.search({query,kind});
+  const gd = await r.plugin.search({query});
+  assert.equal(r.requests.length,3);
+  const params = r.requests.map(x=>new URL(x.url).searchParams);
+  assert.deepEqual(params.map(q=>q.get("source")).sort(),["bilibili","joox","netease"]);
+  assert.ok(params.every(q=>q.get("types")==="search" && q.get("name")==="Band"));
+  assert.ok(r.requests.every(x=>x.init.credentials==="omit" && !x.init.headers));
+  assert.equal(gd.tracks.length,4);
+  const native = gd.tracks.find(x=>x.id==="gd:gdn:45");
+  assert.equal(native.url,"https://music.163.com/song?id=45");
+  assert.equal(native.unavailable,true);
+  assert.equal((await r.plugin.search({query:"gdn: Band"})).tracks.length,2);
+  const mixed = await r.plugin.search({query:"Band"});
+  assert.ok(mixed.tracks.some(x=>x.id==="45" && !x.unavailable));
+  assert.ok(mixed.tracks.some(x=>x.id==="gd:gdn:46"));
+  assert.ok(!mixed.tracks.some(x=>x.id==="gd:gdn:45"));
+  assert.equal(gdCalls(r).length,3);
+});
+
+test("GD 单独搜索部分服务不可用时标出缺失目录，不回退到网易云或国际搜索", async () => {
+  const r = await runtime();
+  r.env.reply = url => new URL(url).searchParams.get("source")==="joox" ? [jooxRow] : new Error("offline");
+  const result = await r.plugin.search({query:"gd: Outside"});
+  assert.equal(result.tracks.length,1);
+  assert.match(r.toasts[0],/Bilibili.*GD NetEase/);
+  assert.equal(gdCalls(r).length,3);
+  assert.equal(r.requests.length,3);
+});
+
+test("混合搜索把同名歌曲排在目标艺人之后，简繁去重并按 Apple 曲目 ID 合并各区", async () => {
+  const r = await runtime({ gdSearch: "true", intlSearch: "true" });
+  const cover = "https://is1-ssl.mzstatic.com/image/thumb/test/100x100.jpg";
+  r.env.reply = url => {
+    const u = new URL(url);
+    if (url.startsWith(gdApi)) return u.searchParams.get("source") === "joox" ? [
+      { ...jooxRow, id: "a", name: "風鈴", artist: ["林樂"] },
+      { ...jooxRow, id: "b", name: "春風", artist: ["林樂"] },
+    ] : [];
+    if (u.hostname === "itunes.apple.com") {
+      const region = u.searchParams.get("country");
+      if (region === "HK") return { results: [
+        { trackId: 70, trackName: "聽雨", artistName: "林樂", artworkUrl100: cover },
+        { trackId: 71, trackName: "風鈴 (Live)", artistName: "林樂", artworkUrl100: "https://is1.mzstatic.com.bad.test/image/x" },
+      ] };
+      if (region === "TW") return { results: [{ trackId: 72, trackName: "风铃", artistName: "林乐" }] };
+      if (region === "US") return { results: [{ trackId: 73, trackName: "林乐", artistName: "Band" }] };
+      return { results: [{ trackId: 70, trackName: "Rain", artistName: "Lin Yue" }] };
+    }
+    if (u.hostname === "api.deezer.com") return { data: [] };
+    const songs = ["春风", "夜色", "月光"].map((name, i) => ({ name, id: i + 1, ar: [{ name: "林乐" }] }));
+    return { code: 200, result: { songs, songCount: songs.length } };
+  };
+  const result = await r.plugin.search({ query: "林乐" });
+  const tracks = json(result.tracks);
+  assert.deepEqual(tracks.slice(0, 5).map(x => x.id), ["1","gd:joox:a","2","gd:hk:70","3"]);
+  assert.equal(tracks[1].name, "風鈴 · JOOX");
+  assert.equal(tracks[3].album.imageUrl, cover);
+  assert.equal(tracks.find(x => x.id === "gd:hk:71").album.imageUrl, undefined);
+  assert.equal(result.total, 7);
+  assert.equal(tracks.at(-1).id, "gd:apple:73");
+  assert.equal(r.requests.length, 9);
+  const tw = await r.plugin.search({ query: "tw: 林乐" });
+  assert.equal(tw.tracks[0].url, "https://music.apple.com/tw/song/72");
+  assert.equal(r.requests.length, 9);
+});
+
+test("歌名与歌手组合支持双向输入，优先完整匹配，保留连字符与演唱会版本", async () => {
+  const r = await runtime({ gdSearch: "true" });
+  const terms = [];
+  r.env.reply = (url, init, body) => {
+    if (!url.startsWith(gdApi)) {
+      terms.push(body.s);
+      return { code: 200, result: { songs: [{id:1,name:"Day-Dream (Live)",ar:[{name:"Band"}]}],songCount:1 } };
+    }
+    if (new URL(url).searchParams.get("source") !== "joox") return [];
+    return [
+      { ...jooxRow, name:"Day-Dream", artist:["Other"] },
+      { ...jooxRow, id:"exact", name:"Day-Dream" },
+    ];
+  };
+  for (const query of ["Day-Dream - Band", "Band — Day-Dream"]) {
+    r.env.now = (r.env.now ?? Date.now()) + 11000;
+    const { tracks } = await r.plugin.search({ query });
+    assert.deepEqual(json(tracks).map(x => x.id), ["gd:joox:exact", "1", "gd:joox:fixture+A=="]);
+  }
+  assert.deepEqual(terms, ["Day-Dream Band", "Band Day-Dream"]);
+});
+
+test("ext 只搜外站，搜索建议及其他标签不广播；合并缓存翻页且不会反复加载同一页", async () => {
+  const r = await runtime();
+  const query = "ext：Band";
+  r.env.reply = url => {
+    const u = new URL(url);
+    if (url.startsWith(gdApi)) return u.searchParams.get("source") === "joox" ?
+      Array.from({length:30}, (_,i) => ({ ...jooxRow, id:"track"+i, name:"Track "+i })) : [];
+    if (u.hostname === "api.deezer.com") return { data:[{ id:1,title:"Other",artist:{name:"Band"} }] };
+    if (u.hostname === "itunes.apple.com") return { results:[] };
+    throw new Error("unexpected request");
+  };
+  await r.plugin.suggest({ query });
+  for (const kind of ["albums","artists","playlists"]) assert.equal((await r.plugin.search({ query,kind }))[kind].length,0);
+  assert.equal(r.requests.length,0);
+  const a = await r.plugin.search({ query });
+  assert.equal(a.tracks.length,30);
+  assert.equal(a.more,true);
+  assert.equal(a.total,undefined);
+  assert.equal(r.requests.length,5);
+  const b = await r.plugin.search({ query, offset:30 });
+  assert.equal(b.tracks.length,1);
+  assert.equal(b.more,true);
+  assert.equal(r.requests.length,5);
+  const c = await r.plugin.search({ query, offset:31 });
+  assert.equal(c.more,false);
+  assert.equal(c.tracks.length,0);
+  assert.equal(c.total,31);
+  assert.equal(r.requests.length,6);
+  assert.ok(r.requests.every(x=>x.init.credentials==="omit" && !x.init.headers));
+  assert.ok([...a.tracks,...b.tracks].every(x=>x.unavailable && x.id.startsWith("gd:")));
+});
+
+test("网易云翻完还能继续加载其他曲库，重试同一偏移量保持一致，不吞掉可用的外站版本", async () => {
+  const r = await runtime({ gdSearch:"true" });
+  const query = "Band";
+  r.env.reply = (url, init, body) => {
+    if (!url.startsWith(gdApi)) {
+      assert.equal(body.offset,0);
+      return {code:200,result:{songs:[{id:1,name:"Song 0",ar:[{name:"Band"}],privilege:{st:-1}}],songCount:1}};
+    }
+    const p = new URL(url).searchParams;
+    if (p.get("source") !== "joox") return [];
+    const songs = Array.from({length:33},(_,i)=>({ ...jooxRow, name:"Song "+i, id:"s"+i }));
+    return p.get("pages") === "1" ? songs.slice(0,30) : songs.slice(29);
+  };
+  const a = await r.plugin.search({query});
+  assert.equal(a.tracks.length,31);
+  assert.equal(a.more,true);
+  assert.ok(a.tracks.some(x=>x.id==="gd:joox:s0"));
+  const getter = () => r.plugin.search({query,offset:a.tracks.length});
+  const [b, retry] = await Promise.all([getter(),getter()]);
+  assert.deepEqual(json(b),json(retry));
+  assert.deepEqual(json(b.tracks).map(x=>x.id),["gd:joox:s30","gd:joox:s31","gd:joox:s32"]);
+  assert.equal(b.more,false);
+  assert.equal(b.total,34);
+  assert.equal(r.requests.length,5);
+  await assert.rejects(r.plugin.search({ query,offset:99 }), /重新搜索/);
 });
 
 test("目录支持单独搜索，外站菜单只打开校验后的原平台链接，不调用网易云播放或上报", async () => {
@@ -1070,7 +1237,7 @@ test("普通搜索默认只查网易云，显式指定网易云也不广播查�
   assert.equal(gdCalls(r).length,0);
   assert.equal(r.requests[1].payload.s,"local");
   assert.equal((await r.plugin.search({query:"mixed"})).tracks[0].id,"9");
-  assert.equal(gdCalls(r).length,2);
+  assert.equal(gdCalls(r).length,3);
 });
 
 test("网易云搜索失败或无结果时，独立显示外部目录，部分失败不丢失另一平台", async () => {
@@ -1154,20 +1321,28 @@ test("国际曲库独立开关、地区、翻页与歌曲链接，只保留目�
     const u=new URL(url);
     if (u.hostname==="itunes.apple.com") {
       const region=u.searchParams.get("country");
-      return {results:[{trackName:"External "+region,artistName:"Artist",collectionName:"Album",trackTimeMillis:172000,trackId:1234,previewUrl:"https://untrusted.invalid/audio"}]};
+      if (region==="HK") return {results:Array.from({length:31},(_,i)=>({trackId:1204+i,trackName:"HK "+i,artistName:"Artist"}))};
+      return {results:[{trackName:"External "+region,artistName:"Artist",collectionName:"Album",trackTimeMillis:172000,trackId:region==="JP"?5678:1234,previewUrl:"https://untrusted.invalid/audio"}]};
     }
     if(u.hostname==="api.deezer.com") return {data:[{id:"5678",title:"Track",artist:{name:"Band"},album:{title:"Records"},duration:201,preview:"https://untrusted.invalid/audio"}]};
     return {code:200,result:{songs:[],songCount:0}};
   };
   const hits=await r.plugin.search({query:"Title + Artist"});
   assert.equal(gdCalls(r).length,0);
-  assert.deepEqual(json(hits.tracks).map(x=>x.url),["https://music.apple.com/us/song/1234","https://music.apple.com/jp/song/1234","https://www.deezer.com/track/5678"]);
+  assert.deepEqual(json(hits.tracks).map(x=>x.url),["https://music.apple.com/us/song/1234","https://music.apple.com/jp/song/5678","https://www.deezer.com/track/5678"]);
   assert.equal(hits.tracks[2].duration,201000);
   assert.doesNotMatch(JSON.stringify(hits),/untrusted|preview/);
+  const first=await r.plugin.search({query:"hk: Title + Artist"});
+  assert.equal(first.tracks.length,30);
+  assert.equal(first.more,true);
+  const calls=r.requests.length;
   const hk=await r.plugin.search({query:"hk: Title + Artist",offset:30});
+  assert.equal(r.requests.length,calls);
+  assert.equal(hk.more,false);
+  assert.equal(hk.tracks.length,1);
   assert.equal(hk.tracks[0].url,"https://music.apple.com/hk/song/1234");
   const last=r.requests.at(-1);
-  assert.equal(new URL(last.url).searchParams.get("offset"),"30");
+  assert.equal(new URL(last.url).searchParams.get("limit"),"200");
   assert.equal(new URL(last.url).searchParams.get("term"),"Title + Artist");
   assert.equal(last.init.credentials,"omit");
   assert.equal(last.init.headers,undefined);

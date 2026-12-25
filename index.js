@@ -141,7 +141,9 @@ export async function search({ query = "", kind = "tracks", offset = 0 }) {
   const parsed = parseCatalogQuery(query.trim());
   if (parsed.source && (kind !== "tracks" || !parsed.query)) return { [kind]: [], more: false };
   if (kind === "tracks" && (parsed.source || host.setting?.("gdSearch") === "true" || host.setting?.("intlSearch") === "true")) {
-    return catalogSearch(parsed.query, parsed.source, start, pos => neteaseSearch(parsed.query, kind, pos));
+    // Accept both "song - artist" and "artist - song" without splitting hyphenated names.
+    const term = parsed.source === "netease" ? parsed.query : parsed.query.replace(/\s+[-–—－]\s+/g, " ");
+    return catalogSearch(term, parsed.source, start, pos => neteaseSearch(term, kind, pos));
   }
   return neteaseSearch(query.trim(), kind, start);
 }

@@ -41,7 +41,7 @@ export async function testGdStudioConnection(timeout) {
 }
 
 export async function searchGdCatalog(source, name, page) {
-  if (!["joox", "bilibili"].includes(source)) return [];
+  if (!["netease", "joox", "bilibili"].includes(source)) return [];
   const rows = await request({ types: "search", source, name, count: "30", pages: String(page) }, 3500);
   if (!Array.isArray(rows)) throw new Error(t("GD 音乐台返回了无法识别的响应"));
   return rows;
