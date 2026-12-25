@@ -5,6 +5,7 @@ import {
   clearCaches,
   getTrackHiFiStatus,
   isHiFiConfigured,
+  readBackendConfig,
   recordStreamSource,
   resolveHiFiStream,
   testHiFiConnection,
@@ -993,8 +994,11 @@ export async function testConnection({ settings = {} } = {}) {
 
 export async function stream({ id: value, quality = "high" }) {
   const songId = id(value);
-  const hifiStream = await resolveHiFiStream(songId, fetchTrackMetaForHiFi);
-  if (hifiStream) return hifiStream;
+  const cfg = readBackendConfig();
+  if (cfg.backend !== "gdstudio") {
+    const hifiStream = await resolveHiFiStream(songId, fetchTrackMetaForHiFi, cfg);
+    if (hifiStream) return hifiStream;
+  }
 
   const levels = {
     jymaster: "jymaster",
@@ -1016,6 +1020,11 @@ export async function stream({ id: value, quality = "high" }) {
     if (!s?.url || (s.freeTrialInfo && s.freeTrialInfo !== "null")) continue;
     if (!/^https?:\/\//i.test(s.url)) fail("unavailable", "网易云未返回有效的音频地址");
     const official = { url: s.url.replace(/^http:\/\//i, "https://"), type: s.type || "mp3", quality: s.level || level, bitRate: s.br || 0, size: s.size || 0 };
+    // Check full-track availability before even consulting a cached GD match.
+    if (cfg.backend === "gdstudio") {
+      const alternate = await resolveHiFiStream(songId, null, cfg);
+      if (alternate) return alternate;
+    }
     recordStreamSource(songId, { source: "netease", quality: official.quality, type: official.type });
     return official;
   }
@@ -1192,7 +1201,9 @@ export function menuAction({ id: action, track } = {}) {
     const songId = String(track?.id ?? "").trim();
     const status = songId ? getTrackHiFiStatus(songId) : null;
     let message;
-    if (status?.source === "hifi") {
+    if (status?.backend === "gdstudio") {
+      message = status.label;
+    } else if (status?.source === "hifi") {
       message = t("上次命中 Hi-Fi 无损：{label}", { label: status.label });
     } else if (status?.source === "netease") {
       const detail = [String(status.type || "").toUpperCase(), status.quality].filter(Boolean).join(" ");

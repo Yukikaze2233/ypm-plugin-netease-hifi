@@ -4,7 +4,17 @@
 
 面向 **YesPlayMusic 3.2+** 的开源混合音乐源插件：保留完整的**网易云音乐账号、歌单、红心、每日推荐、云盘、逐字歌词与评论**体验，并在播放时支持**优先从你自己的私有 Hi-Fi 无损服务器（Navidrome / OpenSubsonic、Jellyfin / Emby 或 WebDAV）**——或合法公开的 **Internet Archive 现场无损档案**——精准匹配原始无损音频流；当未命中或服务器离线时，自动无缝回退到你登录的网易云官方音频流。
 
-> **合规声明**：本插件仅连接你自己的网易云官方账号、你自行部署并拥有访问权限的私有音乐服务器，以及（可选）合法授权公开的 **Internet Archive 现场音乐档案库（`archive.org`）**。严格遵循账号会员、地区与版权权限，**不提供任何破解会员、解锁变灰盗链或下载功能**。
+## 在网易云歌单中使用 GD 音乐台
+
+1. 在 YesPlayMusic 的「设置 → 插件」中重新加载插件，打开「网易云音乐 · Hi-Fi 混合源」的设置。
+2. 在「自定义音源」中选择「GD 音乐台（music.gdstudio.xyz）」。服务器地址、用户名和密码均可留空。点击「测试连接」后保存。测试只发送固定的搜索词，不检查单曲的可用性。
+3. 从左下角头像切换到「网易云音乐 · Hi-Fi 混合源」。播放后右键歌曲，选择「查看无损匹配状态」即可看到最近解析出的音源和格式。
+
+默认请求 24-bit 档位，可选 16-bit 或 320、192、128 kbps。使用有损档位时请关闭「仅用无损格式替换」。档位表示请求的目标，实际格式由接口返回。该选项关闭后，即使请求无损也可能收到有损格式。
+
+网易云确认整首可播后，插件按原始歌曲 ID 查询 GD 的 `netease` 源。插件不会把歌单、账号、Cookie 或私有服务器凭据发给 GD。接口无结果、格式不符、限流或超时时，使用本次已取得的网易云官方地址。GD 不改变变灰或仅试听歌曲的权限。匹配成功的链接在内存中保留 60 秒，未命中保留 15 秒。
+
+来源为 [GD音乐台(music.gdstudio.xyz)](https://music.gdstudio.xyz/)，请遵守 [API 使用说明](https://music-api.gdstudio.xyz/api.php)。仅限个人学习和有权使用的内容，禁止下载、传播或商用。
 
 ---
 
@@ -71,12 +81,13 @@ powershell -ExecutionPolicy Bypass -File .\scripts\setup-navidrome.ps1 `
 
 进入 **设置 → 插件 → 网易云音乐 · Hi-Fi 混合源 → 设置**，按需选择后端并点击 **「测试连接」**：
 
-| 私有 Hi-Fi 后端（`hifiBackend`） | `hifiServer` 示例地址 | 凭据说明（`hifiUsername` / `hifiPassword`） |
+| 自定义音源（`hifiBackend`） | `hifiServer` 示例地址 | 凭据说明（`hifiUsername` / `hifiPassword`） |
 | :--- | :--- | :--- |
 | **Navidrome / OpenSubsonic** (`subsonic`) | `http://127.0.0.1:4533` | 填写 Navidrome / Subsonic 用户名与密码 |
 | **Jellyfin / Emby** (`jellyfin`) | `http://127.0.0.1:8096` | 填账号密码；或留空用户名、在密码栏直接填 API Key |
 | **WebDAV** (`webdav`) | `http://127.0.0.1:5244/dav/Music` | 按服务器要求选填 Basic 鉴权用户名与密码（仅经 `Authorization` 请求头发送） |
 | **Internet Archive 合法现场无损档案** (`archive`) | *（无需填写）* | *（无需填写，仅公开合法授权现场 FLAC 录音）* |
+| **GD 音乐台** (`gdstudio`) | 无需填写 | 无需填写，按网易云歌曲 ID 匹配 |
 
 ---
 
@@ -95,6 +106,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\setup-navidrome.ps1 `
 在 `plugin.json` 中严格遵循最小权限原则（无任何 `*` 通配符）：
 - `music.163.com`、`interfacepc.music.163.com`、`clientlog.music.163.com`：网易云音乐官方接口。
 - `archive.org`：可选合法公开现场无损档案后端（Internet Archive Live Music Archive）官方接口。
+- `music-api.gdstudio.xyz` 用于 GD 音乐台的连接测试和播放地址查询。
 - `{setting:hifiServer}`：仅访问你在设置中亲自填写的私有音乐服务器地址。
 
 ---

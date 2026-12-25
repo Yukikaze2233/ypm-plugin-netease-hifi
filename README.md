@@ -4,7 +4,17 @@ English | [简体中文](README.zh-CN.md)
 
 An open-source hybrid music source plugin for **YesPlayMusic 3.2+**. It preserves the complete **NetEase Cloud Music** experience (playlists, liked songs, daily recommendations, cloud drive, word-level YRC lyrics, comments, and play history reporting) while allowing playback to **prefer bit-exact lossless audio streams from your own self-hosted Hi-Fi server (Navidrome / OpenSubsonic, Jellyfin / Emby, or WebDAV)** — or the legal public **Internet Archive Live Music Archive** — with seamless fallback to your official NetEase account stream whenever a track is not matched or your server is offline.
 
-> **Compliance Notice**: This plugin connects exclusively to your official NetEase Cloud Music account, your own self-hosted private media server, and (optionally) the legal public-domain/authorized **Internet Archive Live Music Archive** (`archive.org`). It strictly respects subscription, region, and copyright rules and **does not provide any VIP unlock, piracy aggregation, or downloading**.
+## Using GD Studio with NetEase playlists
+
+1. Reload plugins in **Settings → Plugins**. Open settings for **NetEase Cloud Music · Hi-Fi Hybrid**.
+2. Under **Custom audio source**, select **GD Studio (music.gdstudio.xyz)**. Leave the server and credentials blank. Test the connection and save. This test sends a fixed search term and checks API availability only.
+3. Select the hybrid source from the sidebar avatar. After playback, right-click the track and choose **Check Hi-Fi match status** to see the last resolved source and format.
+
+The default request targets 24-bit audio. Other options include 16-bit and 320, 192 or 128 kbps. Turn off **Lossless formats only** to accept lossy formats. Actual quality depends on the response.
+
+After NetEase confirms full playback, the plugin requests the same track ID from GD's `netease` source. It sends the ID and requested tier without your playlist, cookies, account or private server credentials. If the lookup fails, times out, hits a rate limit or returns an unsuitable format, the plugin uses the official URL already obtained. GD leaves unavailable and preview-only tracks restricted. Matches expire after 60 seconds and misses after 15 seconds.
+
+Provided by [GD音乐台(music.gdstudio.xyz)](https://music.gdstudio.xyz/). Follow the [API terms](https://music-api.gdstudio.xyz/api.php). Use only authorized content for personal study. No downloading, redistribution or commercial use.
 
 ---
 
@@ -75,6 +85,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\setup-navidrome.ps1 `
 | **Jellyfin / Emby** (`jellyfin`) | `http://127.0.0.1:8096` | Username & password, or leave username blank and put API Key in password |
 | **WebDAV** (`webdav`) | `http://127.0.0.1:5244/dav/Music` | Optional Basic Auth username & password (sent via `Authorization` header) |
 | **Internet Archive Live Music Archive** (`archive`) | *(Not required)* | *(Not required — public authorized live FLAC archive only)* |
+| **GD Studio** (`gdstudio`) | None | None. Uses NetEase track IDs. |
 
 Click **Test Connection** in plugin settings to verify connectivity before saving.
 
@@ -95,6 +106,7 @@ Read our comprehensive Chinese guide [docs/LEGAL_LOSSLESS_SOURCES.md](docs/LEGAL
 Declared in `plugin.json` using least privilege (zero `*` wildcards):
 - `music.163.com`, `interfacepc.music.163.com`, `clientlog.music.163.com`: Official NetEase Cloud Music endpoints.
 - `archive.org`: Official Internet Archive API for the optional legal Live Music Archive (`archive`) backend.
+- `music-api.gdstudio.xyz` handles GD Studio connection tests and stream lookups.
 - `{setting:hifiServer}`: Only the self-hosted server address configured by the user.
 
 ---

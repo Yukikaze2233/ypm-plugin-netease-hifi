@@ -1,6 +1,6 @@
-// 私有 Hi-Fi 无损后端匹配器（支持 Navidrome / OpenSubsonic、Jellyfin / Emby、WebDAV 与合法 Internet Archive 现场无损档案）。
-// 仅连接用户自行配置并拥有访问权限的私有服务器或合法公开档案，不包含任何未授权第三方解析接口。
+// Optional audio sources for NetEase playlists.
 import { t } from "./i18n.js";
+import { resolveFromGdStudio, testGdStudioConnection } from "./hifi-gdstudio.js";
 import { clearWebdavCache, resolveFromWebdav, testWebdavConnection } from "./hifi-webdav.js";
 
 const SUBSONIC_API_VERSION = "1.16.1";
@@ -130,13 +130,19 @@ export function normalizeServerUrl(raw) {
 
 export function readBackendConfig(override) {
   const backend = getSetting("hifiBackend", override).toLowerCase();
+  // YesPlayMusic applies manifest defaults, then stores an unchecked toggle as "".
+  const losslessOnly = getSetting("hifiLosslessOnly", override) === "true";
+  const showToast = getSetting("hifiShowToast", override) === "true";
+  if (backend === "gdstudio") {
+    const quality = getSetting("gdQuality", override);
+    const gdQuality = ["128", "192", "320", "740", "999"].includes(quality) ? quality : "999";
+    return { backend, gdQuality, losslessOnly, showToast, tryUnavailable: false };
+  }
   const server = normalizeServerUrl(getSetting("hifiServer", override));
   const username = getSetting("hifiUsername", override);
   const password = getSetting("hifiPassword", override);
   const plainPassword = getSetting("hifiPlainPassword", override) === "true";
-  const losslessOnly = getSetting("hifiLosslessOnly", override) !== "false";
-  const tryUnavailable = getSetting("hifiTryUnavailable", override) !== "false";
-  const showToast = getSetting("hifiShowToast", override) !== "false";
+  const tryUnavailable = getSetting("hifiTryUnavailable", override) === "true";
   return {
     backend,
     server,
@@ -151,7 +157,7 @@ export function readBackendConfig(override) {
 
 export function isConfigActive(cfg) {
   if (!cfg?.backend || cfg.backend === "off") return false;
-  if (cfg.backend === "archive") return true;
+  if (cfg.backend === "archive" || cfg.backend === "gdstudio") return true;
   if (!cfg.server) return false;
   if (cfg.backend === "subsonic") return Boolean(cfg.username);
   if (cfg.backend === "jellyfin") return Boolean(cfg.password);
@@ -169,6 +175,7 @@ export function shouldAllowUnavailable(override) {
 }
 
 function configFingerprint(cfg) {
+  if (cfg.backend === "gdstudio") return `gdstudio|${cfg.gdQuality}|${cfg.losslessOnly}`;
   return [
     cfg.backend,
     cfg.server,
@@ -792,55 +799,55 @@ function sanitizeLogError(err) {
 
 // ── Public resolver & testConnection ──
 
-export async function resolveHiFiStream(songId, fetchTrackMeta) {
-  const cfg = readBackendConfig();
-  if (!isConfigActive(cfg)) return null;
-
-  const cacheKey = `${configFingerprint(cfg)}::${songId}`;
-  const cached = resolveCache.get(cacheKey);
-  if (cached && cached.until > Date.now()) {
-    if (cached.result) {
-      recordStreamSource(songId, { source: "hifi", backend: cfg.backend, label: cached.result.label });
-      if (cfg.showToast && typeof host?.ui?.toast === "function") {
-        try { host.ui.toast(cached.result.label); } catch (_) { /* ignore */ }
-      }
-    }
-    return cached.result ? cached.result.stream : null;
-  }
-
+async function matchByMetadata(cfg, songId, fetchTrackMeta) {
   let meta = getRememberedTrackMeta(songId);
   if (!meta && typeof fetchTrackMeta === "function") {
     try {
       const rawMeta = await fetchTrackMeta(songId);
       if (rawMeta) meta = rememberTrackMeta(songId, rawMeta);
-    } catch (_) { /* 无法补查元数据时直接回退官方流 */ }
+    } catch (_) { /* fall back to NetEase */ }
   }
-  if (!meta?.name) return null;
+  if (!meta?.name) return undefined;
+  switch (cfg.backend) {
+    case "subsonic": return resolveFromSubsonic(cfg, meta);
+    case "jellyfin": return resolveFromJellyfin(cfg, meta);
+    case "webdav": return resolveFromWebdav(cfg, meta);
+    case "archive": return resolveFromArchive(cfg, meta);
+    default: return null;
+  }
+}
 
+export async function resolveHiFiStream(songId, fetchTrackMeta, cfg = readBackendConfig()) {
+  if (!isConfigActive(cfg)) return null;
+
+  const cacheKey = `${configFingerprint(cfg)}::${songId}`;
+  const cached = resolveCache.get(cacheKey);
+  const gd = cfg.backend === "gdstudio";
   try {
-    const hit = cfg.backend === "subsonic"
-      ? await resolveFromSubsonic(cfg, meta)
-      : cfg.backend === "jellyfin"
-        ? await resolveFromJellyfin(cfg, meta)
-        : cfg.backend === "webdav"
-          ? await resolveFromWebdav(cfg, meta)
-          : cfg.backend === "archive"
-            ? await resolveFromArchive(cfg, meta)
-            : null;
-    lruSet(resolveCache, cacheKey, {
-      result: hit,
-      until: Date.now() + (hit ? HIT_TTL_MS : MISS_TTL_MS),
-    }, RESOLVE_CACHE_LIMIT);
+    let hit = cached?.result;
+    if (!cached || cached.until <= Date.now()) {
+      hit = gd
+        ? await resolveFromGdStudio(songId, cfg, REQUEST_TIMEOUT_MS)
+        : await matchByMetadata(cfg, songId, fetchTrackMeta);
+      if (hit === undefined) return null; // retry if track metadata becomes available
+      const ttl = gd ? (hit ? 60000 : 15000) : (hit ? HIT_TTL_MS : MISS_TTL_MS);
+      const until = Date.now() + ttl;
+      if (gd && hit) hit.stream.expiresAt = until;
+      lruSet(resolveCache, cacheKey, { result: hit, until }, RESOLVE_CACHE_LIMIT);
+    }
     if (hit) {
-      recordStreamSource(songId, { source: "hifi", backend: cfg.backend, label: hit.label });
+      recordStreamSource(songId, {
+        source: "hifi", backend: cfg.backend, label: hit.label,
+        quality: hit.stream.quality, type: hit.stream.type,
+      });
       if (cfg.showToast && typeof host?.ui?.toast === "function") {
         try { host.ui.toast(hit.label); } catch (_) { /* ignore */ }
       }
     }
     return hit ? hit.stream : null;
   } catch (e) {
-    // 私有服务器或公开档案离线/超时时不阻断播放，静默回退到网易云官方音频流。
-    console.warn(`[netease-hifi] backend fallback for ${songId}: ${sanitizeLogError(e)}`);
+    if (gd) console.warn("[netease-hifi] GD Studio unavailable, using NetEase");
+    else console.warn(`[netease-hifi] backend fallback for ${songId}: ${sanitizeLogError(e)}`);
     return null;
   }
 }
@@ -852,6 +859,9 @@ export async function testHiFiConnection(settings = {}) {
   }
   if (cfg.backend === "archive") {
     return testArchiveConnection();
+  }
+  if (cfg.backend === "gdstudio") {
+    return testGdStudioConnection(TEST_TIMEOUT_MS);
   }
   if (!cfg.server) {
     throw Object.assign(new Error(t("请先填写有效的私有服务器地址（例如 http://127.0.0.1:4533）")), { code: "setup" });

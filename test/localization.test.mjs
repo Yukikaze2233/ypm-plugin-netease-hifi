@@ -12,7 +12,7 @@ const dictionaries = Object.fromEntries(readdirSync(path.join(root, "locales")).
   name.slice(0, -5), JSON.parse(readFileSync(path.join(root, "locales", name))),
 ]));
 const sourceKeys = new Set();
-for (const file of ["index.js", "client.js", "models.js", "hifi-backend.js", "hifi-webdav.js"]) {
+for (const file of ["index.js", "client.js", "models.js", "hifi-backend.js", "hifi-webdav.js", "hifi-gdstudio.js"]) {
   for (const match of readFileSync(path.join(root, file), "utf8").matchAll(/"([^"\n]*[\u3400-\u9fff][^"\n]*)"/g)) {
     if (match[1] !== "playlists:全部:0") sourceKeys.add(match[1]);
   }

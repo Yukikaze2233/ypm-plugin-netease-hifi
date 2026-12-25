@@ -9,6 +9,8 @@ import test from "node:test";
 
 const json = (x) => JSON.parse(JSON.stringify(x));
 const root = fileURLToPath(new URL("../", import.meta.url));
+const manifest = JSON.parse(readFileSync(path.join(root, "plugin.json"), "utf8"));
+const defaults = Object.fromEntries(manifest.settings.map(s => [s.key, s.default]));
 
 async function runtime(initialSettings = {}) {
   const store = new Map();
@@ -18,12 +20,13 @@ async function runtime(initialSettings = {}) {
   const warnings = [];
   let payload = null;
   const env = {
-    settings: { ...initialSettings },
+    settings: { ...defaults, ...initialSettings },
     reply: null,
   };
   const context = vm.createContext({
     URL,
     URLSearchParams,
+    Date: class extends Date { static now() { return env.now ?? Date.now(); } },
     TextEncoder,
     AbortSignal,
     console: {
@@ -754,4 +757,155 @@ test("trackMenu 与 menuAction 支持查看无损匹配状态与清除 Hi-Fi 及
   r.env.settings.hifiBackend = "";
   r.plugin.menuAction({ id: "hifi-status", track: { id: "700099" } });
   assert.match(r.toasts.at(-1), /Hi-Fi 无损后端未开启/);
+});
+
+const gdApi = "https://music-api.gdstudio.xyz/api.php";
+const official = { url: "https://m8.music.126.net/fallback.mp3", type: "mp3", level: "exhigh", br: 320000 };
+const gdFlac = { url: "http://m7.music.126.net/mock.flac?sig=fixture", br: "999", size: "40.5" };
+const gdCalls = r => r.requests.filter(q => q.url.startsWith(gdApi));
+
+async function gdRuntime(settings = {}) {
+  const r = await runtime({ hifiBackend: "gdstudio", ...settings });
+  r.env.official = official;
+  r.env.gd = gdFlac;
+  r.env.reply = url => {
+    if (url.endsWith("/eapi/song/enhance/player/url/v1")) return { code: 200, data: [r.env.official] };
+    if (url.startsWith(gdApi + "?")) return r.env.gd;
+    throw Error("Unexpected request");
+  };
+  return r;
+}
+
+test("GD 连接测试使用无个人信息的搜索，能识别空数组、异常 JSON 结构和限流", async () => {
+  const r = await gdRuntime({ hifiBackend: "" });
+  const opts = { settings: { hifiBackend: "gdstudio", hifiPassword: "private" } };
+  r.env.gd = [];
+  assert.match(await r.plugin.testConnection(opts), /连接成功.*GD Studio/);
+  assert.equal(r.requests.length, 1);
+  assert.deepEqual(Object.fromEntries(new URL(r.requests[0].url).searchParams), {
+    types: "search", source: "netease", name: "YPMConnectivityProbe", count: "1", pages: "1",
+  });
+  r.env.gd = { error: "offline" };
+  await assert.rejects(r.plugin.testConnection(opts), /无法识别/);
+  r.env.gd = { __status: 429 };
+  await assert.rejects(r.plugin.testConnection(opts), /429/);
+  await assert.rejects(r.plugin.testConnection(opts), /频繁/);
+  assert.equal(r.requests.length, 3);
+});
+
+test("GD 按原始歌曲 ID 匹配，隔离凭据并使用实际格式和 KB 大小", async () => {
+  const r = await gdRuntime({ hifiServer: "https://private.invalid", hifiUsername: "alice", hifiPassword: "private" });
+  r.store.set("cookies", { MUSIC_U: "test-session" });
+  const id = "9007199254740993";
+  const stream = await r.plugin.stream({ id });
+  assert.equal(r.requests.length, 2);
+  assert.match(r.requests[0].url, /player\/url\/v1$/);
+  const { url, init } = gdCalls(r)[0];
+  assert.deepEqual(Object.fromEntries(new URL(url).searchParams), { source: "netease", types: "url", id, br: "999" });
+  assert.equal(init.credentials, "omit");
+  assert.equal(init.redirect, "error");
+  assert.equal(init.headers, undefined);
+  assert.equal(init.body, undefined);
+  assert.ok(stream.expiresAt > Date.now());
+  assert.deepEqual(json(stream), { url: gdFlac.url.replace("http:", "https:"), type: "flac", quality: "hires", bitRate: 0, size: 41472, expiresAt: stream.expiresAt });
+  assert.equal(r.hifi.getTrackHiFiStatus(id).backend, "gdstudio");
+  assert.match(r.toasts[0], /GD Studio.*FLAC/);
+  r.plugin.menuAction({ id: "hifi-status", track: { id } });
+  assert.equal(r.toasts.at(-1), r.toasts[0]);
+  assert.doesNotMatch(r.toasts.join(" "), /sig=|private|test-session/);
+});
+
+test("GD 不解除变灰状态，无完整播放权限时即使缓存命中也不会返回替代流", async () => {
+  const r = await gdRuntime({ hifiTryUnavailable: "true" });
+  const id = "120";
+  assert.equal(r.models.track({ id, name: "Fixture" }, { st: -1 }).unavailable, true);
+  await r.plugin.stream({ id });
+  r.env.official = { ...official, freeTrialInfo: { end: 30 } };
+  await assert.rejects(r.plugin.stream({ id }), { code: "unavailable" });
+  r.env.official = { url: "" };
+  await assert.rejects(r.plugin.stream({ id: "121" }), { code: "unavailable" });
+  assert.equal(gdCalls(r).length, 1);
+});
+
+test("GD 的无损开关、实际返回音质和音质缓存互不混淆", async () => {
+  const r = await gdRuntime({ hifiShowToast: "" });
+  const track = { id: "101" };
+  r.env.gd = { url: "https://m7.music.126.net/mock.mp3", br: 320, size: 1024 };
+  assert.equal((await r.plugin.stream(track)).url, official.url);
+  assert.equal(r.hifi.getTrackHiFiStatus(track.id).source, "netease");
+  r.env.settings.hifiLosslessOnly = "";
+  r.env.settings.gdQuality = "320";
+  const mp3 = await r.plugin.stream(track);
+  assert.equal(mp3.type, "mp3");
+  assert.equal(mp3.bitRate, 320000);
+  assert.equal(mp3.quality, "high");
+  assert.equal(r.toasts.length, 0);
+  r.env.settings.gdQuality = "740";
+  r.env.gd = { ...gdFlac, br: 740 };
+  assert.equal((await r.plugin.stream(track)).quality, "lossless");
+  assert.deepEqual(gdCalls(r).map(q => new URL(q.url).searchParams.get("br")), ["999", "320", "740"]);
+});
+
+test("GD 空结果、超时、错误状态和异常地址均使用已确认的官方流，日志不泄露签名", async () => {
+  for (const bad of [
+    {}, { url: "" }, { __status: 503 }, { __status: 521 }, Error("timeout ?secret=abc"),
+    { ...gdFlac, url: "file:///tmp/song.flac" }, { ...gdFlac, url: "http://127.0.0.1/song.flac" },
+    { ...gdFlac, url: "https://m7.music.126.net.evil.invalid/mock.flac" },
+    { ...gdFlac, url: "https://user:pass@m7.music.126.net/mock.flac" },
+    { ...gdFlac, url: "https://m7.music.126.net:8080/mock.flac" },
+    { ...gdFlac, url: "https://m7.music.126.net/player.html" },
+  ]) {
+    const r = await gdRuntime();
+    r.env.gd = bad;
+    assert.equal((await r.plugin.stream({ id: "1" })).url, official.url);
+    assert.equal(r.requests.length, 2);
+    assert.doesNotMatch(r.warnings.join(" "), /secret|pass@|sig=/);
+  }
+});
+
+test("GD 合并并发请求，短期缓存可清除，过期后重新请求", async () => {
+  const r = await gdRuntime();
+  r.env.now = 100000;
+  const play = () => r.plugin.stream({ id: "102" });
+  const streams = await Promise.all([play(), play(), play()]);
+  assert.ok(streams.every(s => s.type === "flac"));
+  await play();
+  assert.equal(gdCalls(r).length, 1);
+  r.plugin.menuAction({ id: "hifi-clear-cache" });
+  await play();
+  assert.equal(gdCalls(r).length, 2);
+  r.env.now += 61000;
+  await play();
+  assert.equal(gdCalls(r).length, 3);
+});
+
+test("GD 限制每 10 秒 5 次和每分钟 10 次，清除匹配缓存不重置配额", async () => {
+  const r = await gdRuntime();
+  r.env.now = 100000;
+  const play = id => r.plugin.stream({ id: String(id) });
+  for (let i = 1; i <= 5; i++) assert.equal((await play(i)).type, "flac");
+  r.hifi.clearCaches();
+  assert.equal((await play(6)).url, official.url);
+  assert.equal(gdCalls(r).length, 5);
+  r.env.now += 10001;
+  for (let i = 6; i <= 10; i++) assert.equal((await play(i)).type, "flac");
+  r.env.now += 10001;
+  assert.equal((await play(11)).url, official.url);
+  assert.equal(gdCalls(r).length, 10);
+  r.env.now += 40000;
+  assert.equal((await play(11)).type, "flac");
+});
+
+test("GD 的有损档位与仅无损冲突时直接使用网易云，关闭限制后按所选档位请求", async () => {
+  for (const tier of ["128", "192", "320"]) {
+    const r = await gdRuntime({ gdQuality: tier });
+    const track = { id: "19" };
+    assert.equal((await r.plugin.stream(track)).url, official.url);
+    assert.equal(gdCalls(r).length, 0);
+    r.env.settings.hifiLosslessOnly = "";
+    r.env.gd = { url: "https://m7.music.126.net/mock.mp3", br: tier };
+    const s = await r.plugin.stream(track);
+    assert.equal(s.bitRate, Number(tier) * 1000);
+    assert.equal(new URL(gdCalls(r)[0].url).searchParams.get("br"), tier);
+  }
 });

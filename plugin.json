@@ -1,11 +1,11 @@
 {
   "id": "yukikaze.netease-hifi",
   "name": "网易云音乐 · Hi-Fi 混合源",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "author": "Yukikaze2233",
   "repository": "https://github.com/Yukikaze2233/ypm-plugin-netease-hifi",
   "minAppVersion": "3.2.0",
-  "description": "网易云曲库、歌单、歌词与扫码登录，支持优先匹配个人私有 Hi-Fi 无损服务器（Navidrome/Subsonic/Jellyfin/Emby/WebDAV）或合法公开现场无损档案，并在未命中时自动回退网易云官方音频流。不提供破解或盗链。",
+  "description": "保留网易云歌单、歌词和扫码登录。可选私有曲库、Internet Archive 或 GD 音乐台，匹配失败时使用网易云官方流。",
   "main": "index.js",
   "icon": "icon.jpg",
   "playback": "stream",
@@ -15,6 +15,7 @@
       "interfacepc.music.163.com",
       "music.163.com",
       "archive.org",
+      "music-api.gdstudio.xyz",
       "{setting:hifiServer}"
     ]
   },
@@ -84,10 +85,10 @@
     },
     {
       "key": "hifiBackend",
-      "label": "私有 Hi-Fi 无损后端",
+      "label": "自定义音源",
       "type": "select",
       "default": "",
-      "help": "开启后，播放网易云歌单时会优先从你自建的私有音乐服务器（Navidrome / Subsonic / Jellyfin / Emby / WebDAV）或合法公开现场无损档案匹配无损流；未命中或离线时自动回退网易云官方流",
+      "help": "GD 音乐台仅用于个人学习。网易云确认整首可播后，插件会向 GD 发送歌曲 ID 和音质。匹配失败时使用网易云官方流。",
       "options": [
         {
           "value": "",
@@ -108,6 +109,39 @@
         {
           "value": "archive",
           "label": "Internet Archive 合法现场无损档案（仅公开现场录音）"
+        },
+        {
+          "value": "gdstudio",
+          "label": "GD 音乐台（music.gdstudio.xyz）"
+        }
+      ]
+    },
+    {
+      "key": "gdQuality",
+      "label": "GD 音乐台音质",
+      "type": "select",
+      "default": "999",
+      "help": "选择 128、192 或 320 kbps 时，请关闭下方的「仅用无损格式替换」。实际音质以接口返回为准。",
+      "options": [
+        {
+          "value": "999",
+          "label": "Hi-Res (24-bit)"
+        },
+        {
+          "value": "740",
+          "label": "Lossless (16-bit)"
+        },
+        {
+          "value": "320",
+          "label": "320 kbps"
+        },
+        {
+          "value": "192",
+          "label": "192 kbps"
+        },
+        {
+          "value": "128",
+          "label": "128 kbps"
         }
       ]
     },
@@ -116,7 +150,7 @@
       "label": "私有服务器地址",
       "type": "text",
       "default": "",
-      "help": "例如本机 Navidrome：http://127.0.0.1:4533、Jellyfin：http://127.0.0.1:8096 或 WebDAV：http://127.0.0.1:5244/dav/Music（Internet Archive 模式无需填写）"
+      "help": "仅私有曲库需要填写，例如 http://127.0.0.1:4533。GD 音乐台和 Internet Archive 无需地址或账号。"
     },
     {
       "key": "hifiUsername",
@@ -155,10 +189,10 @@
     },
     {
       "key": "hifiShowToast",
-      "label": "命中私有无损时提示",
+      "label": "提示音源匹配结果",
       "type": "boolean",
       "default": "true",
-      "help": "成功切换到你私有无损服务器的音轨时弹出简短规格提示"
+      "help": "使用自定义音源时显示音源和格式"
     }
   ]
 }
