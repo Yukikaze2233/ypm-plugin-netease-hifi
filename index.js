@@ -1,7 +1,8 @@
 import { api, dropLikedCover, fail, id, hasSession, report, requireAccount, resetSession, verify } from "./client.js";
 import * as model from "./models.js";
 import { t } from "./i18n.js";
-import { catalogLink, catalogMenu, catalogSearch, clearCatalogCache, parseCatalogQuery } from "./catalog.js";
+import { catalogLink, catalogMenu, catalogSearch, clearCatalogCache, isCatalogSong, parseCatalogQuery } from "./catalog.js";
+import { linkedIds, pendingPage, prepareTracks, saveAction, saveContext, saveMenu, savedTracks } from "./catalog-save.js";
 import {
   clearCaches,
   getTrackHiFiStatus,
@@ -246,9 +247,11 @@ export async function playlist({ id: value }) {
 }
 
 export async function removeFromPlaylist({ id: value, trackIds = [] }) {
-  requireAccount();
+  const ctx = saveContext();
   const playlistId = id(value);
-  const tracks = [...new Set(trackIds.map(id))];
+  const pairs = await prepareTracks(ctx, trackIds, false);
+  ctx.check();
+  const tracks = [...new Set(pairs.values())];
   if (!tracks.length) return;
   await api("/api/playlist/manipulate/tracks", {
     op: "del",
@@ -256,6 +259,8 @@ export async function removeFromPlaylist({ id: value, trackIds = [] }) {
     trackIds: JSON.stringify(tracks),
     imme: "true",
   });
+  ctx.check();
+  if (String(host.storage.get("likedListId")) === playlistId) invalidateLikes();
 }
 
 export async function playlists() {
@@ -279,9 +284,11 @@ export async function playlists() {
 }
 
 export async function addToPlaylist({ id: value, trackIds = [] }) {
-  requireAccount();
+  const ctx = saveContext();
   const playlistId = id(value);
-  const tracks = [...new Set(trackIds.map(id))];
+  const pairs = await prepareTracks(ctx, trackIds, true);
+  ctx.check();
+  const tracks = [...new Set(pairs.values())];
   if (!tracks.length) return;
   await api("/api/playlist/manipulate/tracks", {
     op: "add",
@@ -289,6 +296,8 @@ export async function addToPlaylist({ id: value, trackIds = [] }) {
     trackIds: JSON.stringify(tracks),
     imme: "true",
   });
+  savedTracks(ctx, pairs);
+  if (String(host.storage.get("likedListId")) === playlistId) invalidateLikes();
 }
 
 // 「我喜欢的音乐」歌单封面跟着最新收藏的歌走，按收藏列表的 5 分钟节奏过期；
@@ -330,9 +339,11 @@ async function likedOrder(user) {
 
 async function likedIds() {
   const user = requireAccount();
+  const key = sessionKey(user.id);
   const cached = host.storage.get("likedIds");
   if (Array.isArray(cached) && Date.now() - (host.storage.get("likedAt") || 0) < LIKED_TTL) return cached;
   const j = await api("/api/song/like/get", { uid: user.id });
+  if (sessionKey(currentId()) !== key) fail("signIn", "请先登录网易云音乐");
   const ids = (j.ids || []).map(String);
   host.storage.set("likedIds", ids);
   host.storage.set("likedAt", Date.now());
@@ -423,8 +434,10 @@ export async function liked({ offset = 0 }) {
 
 export async function isLiked({ ids = [] }) {
   if (!hasSession()) return Object.fromEntries(ids.map((x) => [x, false]));
+  const targets = linkedIds(ids);
+  if (targets.every(x => !/^\d+$/.test(x))) return Object.fromEntries(ids.map(x => [x, false]));
   const set = new Set(await likedIds());
-  return Object.fromEntries(ids.map((x) => [x, set.has(String(x))]));
+  return Object.fromEntries(ids.map((x, i) => [x, set.has(targets[i])]));
 }
 
 // 3.2.0 按 images 选尺寸（画 ≤256 用 small、≤512 用 medium，更大用 large），imageUrl 只当键：
@@ -464,8 +477,17 @@ export async function library({ kind = "tracks", offset = 0 }) {
 }
 
 export async function like({ id: value, on }) {
-  requireAccount();
-  await api("/api/radio/like", { alg: "itembased", trackId: id(value), like: Boolean(on), time: "3" });
+  const ctx = saveContext();
+  const pairs = await prepareTracks(ctx, [value], Boolean(on));
+  ctx.check();
+  const trackId = pairs.get(String(value));
+  await api("/api/radio/like", { alg: "itembased", trackId, like: Boolean(on), time: "3" });
+  ctx.check();
+  if (on) savedTracks(ctx, pairs);
+  invalidateLikes();
+}
+
+function invalidateLikes() {
   likedCache = null;
   host.storage.remove("likedIds");
   host.storage.remove("likedAt");
@@ -965,6 +987,7 @@ async function cloudPage(page) {
 }
 
 export async function browse({ page = "" }) {
+  if (page === "pending") return pendingPage();
   // 云盘（含分页）和每日推荐保留独立页面；其余按客户端发现的 tab 结构走。
   if (page === "cloud" || page.startsWith("cloud:")) return cloudPage(page);
   if (page === "daily") {
@@ -1198,18 +1221,23 @@ function showToast(message) {
 }
 
 export function trackMenu({ track } = {}) {
-  if (catalogLink(track?.id)) return catalogMenu();
+  if (catalogLink(track?.id)) {
+    if (!isCatalogSong(track.id)) return { items: catalogMenu(), hide: ["like", "addToPlaylist", "play", "next", "queue"] };
+    return [...catalogMenu(), ...saveMenu(track)];
+  }
   const items = [
     { id: "heartbeat", title: t("从这里开始心动模式") },
     { id: "open-netease", title: t("在网易云音乐网页打开") },
   ];
   if (canCopySongLink(track)) items.push({ id: "copy-song-link", title: t("复制歌曲链接") });
+  if (canCopySongLink(track)) items.push(...saveMenu(track));
   items.push({ id: "hifi-status", title: t("查看无损匹配状态") });
   items.push({ id: "hifi-clear-cache", title: t("清除 Hi-Fi 匹配缓存") });
   return items;
 }
 
 export function menuAction({ id: action, track } = {}) {
+  if (["link-start", "link-finish", "link-remove", "pending-remove"].includes(action)) return saveAction(action, track);
   if (action === "open-catalog" || action === "copy-catalog") {
     const link = catalogLink(track?.id);
     if (!link) fail("unavailable", "无效的网易云资源编号");

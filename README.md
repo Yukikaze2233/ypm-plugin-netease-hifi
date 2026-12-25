@@ -20,6 +20,14 @@ After NetEase confirms full playback, the plugin requests the same track ID from
 
 Provided by [GD音乐台(music.gdstudio.xyz)](https://music.gdstudio.xyz/). Follow the [API terms](https://music-api.gdstudio.xyz/api.php). Use only authorized content for personal study. No downloading, redistribution or commercial use.
 
+## Save external discoveries to NetEase
+
+Like a song or add it to your NetEase playlist. The plugin checks for a unique recording in the NetEase catalog and then your personal NetEase cloud library. It checks the full title, artist credits, album and available duration, allowing up to three seconds of difference. Only NetEase IDs are submitted. A batch with an unresolved item is not submitted.
+
+Unresolved tracks appear in **Pending matches** for the current account on this device. This is a local list. If you have an authorized copy, upload it via the NetEase client and retry. For ambiguous editions, right-click the external result, choose **Link a NetEase track manually**, then right-click the matching catalog or cloud track within ten minutes and confirm the link. Return to **Pending matches** and like the track or add it to a playlist again.
+
+Automatic lookup checks up to 50 catalog results and ten cloud pages. A partial cloud listing cannot trigger an automatic match. Removing a local link leaves remote likes and playlists unchanged. Site search shortcuts cannot be saved as tracks. No external recordings or playback links are uploaded.
+
 ## Cross-platform song search
 
 Enable **Cross-platform song search** to send submitted song queries to GD Studio. Up to four JOOX and four Bilibili listings appear after the first five NetEase tracks, even if NetEase has no matches. Right-click a listing to open the original site or copy its link. Listening is subject to the source platform's permissions.

@@ -4,6 +4,7 @@ import { t } from "./i18n.js";
 
 const cache = new Map();
 const inserted = new Map();
+const tracksById = new Map();
 const labels = {
   joox: "JOOX", bilibili: "Bilibili", apple: "Apple Music US", jp: "Apple Music JP",
   hk: "Apple Music HK", deezer: "Deezer", qq: "QQ Music", kuwo: "Kuwo", spotify: "Spotify",
@@ -44,6 +45,27 @@ export function catalogLink(id) {
   if (source === "bilibili" && /^BV[a-zA-Z0-9]{10}$/.test(ref)) return "https://www.bilibili.com/video/" + ref;
   if (source === "joox" && /^[a-zA-Z0-9_+/=-]{1,128}$/.test(ref)) return "https://www.joox.com/hk/single/" + encodeURIComponent(ref);
   return "";
+}
+
+export function isCatalogSong(id) {
+  return Boolean(catalogLink(id)) && !Object.hasOwn(sites, String(id).split(":")[1]);
+}
+
+// Native heart and playlist commands only supply IDs. A context menu can
+// restore the metadata when the client serves an old search from its cache.
+export function rememberCatalogTrack(track) {
+  if (!isCatalogSong(track?.id) || !track?.name) return;
+  if (tracksById.size >= 1500 && !tracksById.has(track.id)) tracksById.delete(tracksById.keys().next().value);
+  tracksById.set(track.id, track);
+}
+
+export function catalogTrack(id) {
+  return tracksById.get(id);
+}
+
+export function catalogTitle(track) {
+  const suffix = " · " + labels[String(track.id).split(":")[1]];
+  return track.name.endsWith(suffix) ? track.name.slice(0, -suffix.length) : track.name;
 }
 
 function convert(source, row) {
@@ -127,6 +149,7 @@ export async function catalogSearch(query, source, offset, neteaseSearch) {
   if (source) {
     const page = await pageOf(source, query, Math.floor(offset / 30) + 1);
     const tracks = page.items.map(x => x.track);
+    tracks.forEach(rememberCatalogTrack);
     return { tracks, more: page.more && tracks.length === 30 };
   }
   // The app counts displayed rows in its offset. External results appear only once.
@@ -158,6 +181,7 @@ export async function catalogSearch(query, source, offset, neteaseSearch) {
   if (!extra.length && local.status === "rejected") throw local.reason;
   if (!result.tracks.length && pages.length && pages.every(p => p.status === "rejected")) throw pages[0].reason;
   put(inserted, query, extra.length);
+  extra.forEach(rememberCatalogTrack);
   result.tracks.splice(5, 0, ...extra);
   if (typeof result.total === "number") result.total += extra.length;
   return result;

@@ -54,7 +54,7 @@ async function runtime(initialSettings = {}) {
         },
       },
       signInPrompt: () => {},
-      ui: { toast: (msg) => toasts.push(msg) },
+      ui: { toast: (msg) => toasts.push(msg), dialog: async options => env.dialog?.(options) ?? false },
       openURL: url => opened.push(url),
       cache: { invalidate: (scope) => invalidatedCaches.push(scope) },
     },
@@ -915,6 +915,99 @@ test("GD 的有损档位与仅无损冲突时直接使用网易云，关闭限�
 
 const jooxRow = { id: "fixture+A==", name: "Outside", artist: ["Band"], album: "Test", source: "joox" };
 const biliRow = { id: "BV1234567890", name: "Concert", artist: ["Channel"], source: "bilibili" };
+
+async function saveFixture() {
+  const r = await runtime();
+  r.store.set("cookies", { MUSIC_U: "fixture" });
+  r.store.set("account", { id: "42" });
+  r.env.reply = () => [jooxRow];
+  const [track] = (await r.plugin.search({ query: "joox: Outside" })).tracks;
+  r.requests.length = 0;
+  const song = { id: 800, name: "Outside", ar: [{name:"Band"}], al:{name:"Test"}, dt:92000 };
+  r.env.songs=[song];
+  r.env.cloud=[];
+  r.env.reply = (url,init,data) => {
+    if (url.endsWith("/eapi/cloudsearch/pc")) return {code:200,result:{songs:r.env.songs}};
+    if (url.endsWith("/eapi/v1/cloud/get")) return {code:200,data:r.env.cloud,hasMore:false};
+    if (url.endsWith("/eapi/song/like/get")) return {code:200,ids:[800]};
+    return {code:200};
+  };
+  return {r,track,song};
+}
+
+test("外站点红心、取消红心及增删歌单只写入匹配后的网易云 ID",async()=>{
+  const {r,track}=await saveFixture();
+  await r.plugin.like({id:track.id,on:true});
+  assert.equal(r.requests[0].payload.s,"Outside Band");
+  assert.equal(r.requests[1].payload.trackId,"800");
+  assert.equal(r.requests[1].payload.like,true);
+  assert.equal((await r.plugin.isLiked({ids:[track.id]}))[track.id],true);
+  await r.plugin.addToPlaylist({id:"70",trackIds:["11",track.id,"800",track.id]});
+  assert.equal(r.requests.at(-1).payload.trackIds,'["11","800"]');
+  assert.equal(r.requests.at(-1).payload.pid,"70");
+  await r.plugin.removeFromPlaylist({id:"70",trackIds:[track.id]});
+  assert.equal(r.requests.at(-1).payload.op,"del");
+  assert.equal(r.requests.at(-1).payload.trackIds,'["800"]');
+  await r.plugin.like({id:track.id,on:false});
+  assert.equal(r.requests.at(-1).payload.like,false);
+  assert.equal(r.requests.at(-1).payload.trackId,"800");
+  assert.equal(r.requests.filter(q=>q.payload.s).length,1);
+  assert.ok(r.requests.every(q=>new URL(q.url).hostname==="interfacepc.music.163.com"));
+  assert.ok(r.requests.every(q=>!JSON.stringify(q.payload).includes("gd:")));
+});
+
+test("同名不同版拒绝替代，云盘优先使用上传记录的 songId",async()=>{
+  const {r,track,song}=await saveFixture();
+  r.env.songs=[{...song,name:"Outside (Live)"},{...song,id:801,ar:[{name:"Cover Band"}]}];
+  r.env.cloud=[{songId:"9100",simpleSong:song,songName:"Outside",album:"Test",artist:"Band"}];
+  await r.plugin.addToPlaylist({id:"9",trackIds:[track.id]});
+  assert.equal(r.requests.at(-1).payload.trackIds,'["9100"]');
+  await r.plugin.like({id:track.id,on:true});
+  assert.equal(r.requests.at(-1).payload.trackId,"9100");
+});
+
+test("无可靠版本时不提交部分歌单，通过待匹配手动关联后再次点红心",async()=>{
+  const {r,track,song}=await saveFixture();
+  r.env.songs=[song,{...song,id:801}];
+  await assert.rejects(r.plugin.addToPlaylist({id:"8",trackIds:["222",track.id]}),/未同步到网易云/);
+  assert.equal(r.requests.length,2);
+  assert.equal((await r.plugin.browse({page:"pending"})).sections[0].tracks[0].id,track.id);
+  assert.ok(r.plugin.trackMenu({track}).some(e=>e.id==="pending-remove"));
+  await r.plugin.menuAction({id:"link-start",track});
+  const target={id:"145",name:"My Copy",source:"yukikaze.netease-hifi"};
+  assert.ok(r.plugin.trackMenu({track:target}).some(e=>e.id==="link-finish"));
+  await r.plugin.menuAction({id:"link-finish",track:target});
+  assert.ok(!r.plugin.trackMenu({track}).some(e=>e.id==="link-remove"));
+  r.env.dialog = () => true;
+  await r.plugin.menuAction({id:"link-finish",track:target});
+  assert.equal(r.requests.length,2);
+  await r.plugin.like({id:track.id,on:true});
+  assert.equal(r.requests.at(-1).payload.trackId,"145");
+  assert.equal((await r.plugin.browse({page:"pending"})).sections[0].tracks.length,0);
+  await r.plugin.menuAction({id:"link-remove",track});
+  await assert.rejects(r.plugin.like({id:track.id,on:false}),/请先关联/);
+  assert.equal(r.requests.length,3);
+});
+
+test("跨账号与会话失效时不混用歌曲关联或执行在途写入",async()=>{
+  const {r,track,song}=await saveFixture();
+  await r.plugin.like({id:track.id,on:true});
+  r.store.set("account",{id:"43"});
+  assert.equal((await r.plugin.isLiked({ids:[track.id]}))[track.id],false);
+  const before=r.requests.length;
+  r.env.reply=()=>{r.store.set("sessionEpoch",3);return {code:200,result:{songs:[song]}}};
+  await assert.rejects(r.plugin.addToPlaylist({id:"9",trackIds:[track.id]}),{code:"signIn"});
+  assert.equal(r.requests.length,before+1);
+});
+
+test("网络错误不伪装成待匹配，外站搜索入口不允许作歌曲写入",async()=>{
+  const {r,track}=await saveFixture();
+  r.env.reply=()=>({code:403,message:"test error"});
+  await assert.rejects(r.plugin.like({id:track.id,on:true}),/test error/);
+  assert.equal((await r.plugin.browse({page:"pending"})).sections[0].tracks.length,0);
+  await assert.rejects(r.plugin.like({id:"gd:spotify:Test",on:true}),{code:"unsupported"});
+  assert.equal(r.requests.length,1);
+});
 
 test("跨库搜索合并目录、去重，下一页偏移量与总数不受外部结果干扰", async () => {
   const r = await runtime({ gdSearch: "true" });
