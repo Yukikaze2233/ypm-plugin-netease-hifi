@@ -1,0 +1,155 @@
+{
+  "id": "yukikaze.netease-hifi",
+  "name": "网易云音乐 · Hi-Fi 混合源",
+  "version": "1.0.0",
+  "author": "Yukikaze2233",
+  "repository": "https://github.com/Yukikaze2233/ypm-plugin-netease-hifi",
+  "minAppVersion": "3.2.0",
+  "description": "网易云曲库、歌单、歌词与扫码登录，支持优先匹配个人私有 Hi-Fi 无损服务器（Navidrome/Subsonic/Jellyfin/Emby）并在未命中时自动回退网易云官方音频流。不提供破解或盗链。",
+  "main": "index.js",
+  "icon": "icon.jpg",
+  "playback": "stream",
+  "permissions": {
+    "network": [
+      "clientlog.music.163.com",
+      "interfacepc.music.163.com",
+      "music.163.com",
+      "{setting:hifiServer}"
+    ]
+  },
+  "navigation": [
+    {
+      "title": "我的云盘",
+      "page": "cloud"
+    },
+    {
+      "builtin": "home"
+    },
+    {
+      "builtin": "liked"
+    },
+    {
+      "builtin": "savedAlbums"
+    },
+    {
+      "title": "排行榜",
+      "page": "charts"
+    }
+  ],
+  "settings": [
+    {
+      "key": "quality",
+      "label": "网易云官方音质",
+      "type": "select",
+      "default": "",
+      "help": "优先使用所选官方音质，账号权限不支持或曲目缺失时自动降级",
+      "options": [
+        {
+          "value": "",
+          "label": "跟随播放器"
+        },
+        {
+          "value": "standard",
+          "label": "标准"
+        },
+        {
+          "value": "high",
+          "label": "高音质"
+        },
+        {
+          "value": "lossless",
+          "label": "无损"
+        },
+        {
+          "value": "hires",
+          "label": "Hi-Res"
+        },
+        {
+          "value": "sky",
+          "label": "沉浸环绕声"
+        },
+        {
+          "value": "jymaster",
+          "label": "超清母带"
+        }
+      ]
+    },
+    {
+      "key": "hideLyricTranslation",
+      "label": "隐藏歌词翻译",
+      "type": "boolean",
+      "default": "",
+      "help": "只显示原文歌词；当前歌曲需切换到其他歌曲再切回生效"
+    },
+    {
+      "key": "hifiBackend",
+      "label": "私有 Hi-Fi 无损后端",
+      "type": "select",
+      "default": "",
+      "help": "开启后，播放网易云歌单时会优先从你自建的私有音乐服务器匹配原盘无损流；未命中或服务器离线时自动回退网易云官方流",
+      "options": [
+        {
+          "value": "",
+          "label": "关闭（仅网易云官方流）"
+        },
+        {
+          "value": "subsonic",
+          "label": "Navidrome / OpenSubsonic"
+        },
+        {
+          "value": "jellyfin",
+          "label": "Jellyfin / Emby"
+        }
+      ]
+    },
+    {
+      "key": "hifiServer",
+      "label": "私有服务器地址",
+      "type": "text",
+      "default": "",
+      "help": "例如本机 Navidrome：http://127.0.0.1:4533 或 Jellyfin：http://127.0.0.1:8096"
+    },
+    {
+      "key": "hifiUsername",
+      "label": "私有服务器用户名",
+      "type": "text",
+      "default": "",
+      "help": "Subsonic/Navidrome 必填；Jellyfin/Emby 若留空则下方密码栏直接作为 API Key 使用"
+    },
+    {
+      "key": "hifiPassword",
+      "label": "私有服务器密码 / API Key",
+      "type": "password",
+      "default": "",
+      "help": "填对应服务器密码；Jellyfin/Emby 留空用户名时可直接填 API Key"
+    },
+    {
+      "key": "hifiPlainPassword",
+      "label": "Subsonic 明文密码兼容模式",
+      "type": "boolean",
+      "default": "",
+      "help": "仅当旧版或 LDAP Subsonic 服务器不支持 MD5 令牌鉴权时开启"
+    },
+    {
+      "key": "hifiLosslessOnly",
+      "label": "仅用无损格式替换",
+      "type": "boolean",
+      "default": "true",
+      "help": "开启后仅匹配 FLAC / WAV / ALAC / AIFF / APE / DSD 等真无损文件，避免被有损 MP3 替代"
+    },
+    {
+      "key": "hifiTryUnavailable",
+      "label": "允许尝试匹配网易云变灰曲目",
+      "type": "boolean",
+      "default": "true",
+      "help": "已配置私有服务器时，允许点击网易云变灰曲目以播放你私有库中已有的对应无损文件"
+    },
+    {
+      "key": "hifiShowToast",
+      "label": "命中私有无损时提示",
+      "type": "boolean",
+      "default": "true",
+      "help": "成功切换到你私有无损服务器的音轨时弹出简短规格提示"
+    }
+  ]
+}
