@@ -2,23 +2,29 @@
 
 English | [简体中文](README.zh-CN.md)
 
-An open-source hybrid music source plugin for **YesPlayMusic 3.2+**. It keeps the full **NetEase Cloud Music** experience (playlists, liked songs, daily recommendations, cloud drive, word-level YRC lyrics, comments, and play history reporting) while allowing playback to **prefer bit-exact lossless audio streams from your own self-hosted Hi-Fi server (Navidrome / OpenSubsonic or Jellyfin / Emby)**, with seamless fallback to your official NetEase account stream whenever a track is not found locally or your server is offline.
+An open-source hybrid music source plugin for **YesPlayMusic 3.2+**. It preserves the complete **NetEase Cloud Music** experience (playlists, liked songs, daily recommendations, cloud drive, word-level YRC lyrics, comments, and play history reporting) while allowing playback to **prefer bit-exact lossless audio streams from your own self-hosted Hi-Fi server (Navidrome / OpenSubsonic, Jellyfin / Emby, or WebDAV)** — or the legal public **Internet Archive Live Music Archive** — with seamless fallback to your official NetEase account stream whenever a track is not matched or your server is offline.
 
-> **Compliance Notice**: This plugin connects exclusively to your official NetEase Cloud Music account and your own self-hosted media server. It strictly respects subscription, region, and copyright rules and **does not provide any VIP unlock, piracy aggregation, or downloading**.
+> **Compliance Notice**: This plugin connects exclusively to your official NetEase Cloud Music account, your own self-hosted private media server, and (optionally) the legal public-domain/authorized **Internet Archive Live Music Archive** (`archive.org`). It strictly respects subscription, region, and copyright rules and **does not provide any VIP unlock, piracy aggregation, or downloading**.
 
 ---
 
 ## Highlights
 
-- **Full NetEase Cloud Music Support**: Built on top of [lymzzyh/ypm-plugin-netease](https://github.com/lymzzyh/ypm-plugin-netease) (MIT) with QR login, playlists, liked tracks, daily mix, personal FM, heartbeat mode, cloud drive, word-by-word lyrics, comments, and scrobbling.
+- **Full NetEase Cloud Music Support**: Built on top of [lymzzyh/ypm-plugin-netease](https://github.com/lymzzyh/ypm-plugin-netease) (MIT) with QR login, playlists, liked tracks, daily mix, personal FM, heartbeat mode, cloud drive, word-by-word YRC lyrics, comments, scrobbling, and 9-locale localization (`de`, `en`, `es`, `fr`, `ja`, `ko`, `ru`, `zh-CN`, `zh-TW`).
 - **Complete Official Quality Tiers**: Supports `standard`, `high` (`exhigh`), `lossless`, `hires`, plus official `sky` (Spatial) and `jymaster` (Hi-Res Master) tiers with graceful downgrade according to your account privileges.
-- **Self-Hosted Hi-Fi Lossless Resolver (`hifi-backend.js`)**:
-  - **Navidrome / OpenSubsonic**: Standard Subsonic API v1.16.1 (`ping`, `search3`, `stream?format=raw`) with salted MD5 tokens, optional plain-password mode, and OpenSubsonic ReplayGain pass-through.
-  - **Jellyfin / Emby**: Supports username/password auth or direct API Key via `X-Emby-Token` headers and `/Audio/{id}/stream?static=true` zero-transcode streaming.
-  - **Strict Anti-Mismatch Scoring**: Matches by normalized title, artist overlap, album bonus, duration tolerance (±15s), and version-flag consistency (prevents studio tracks from matching Live / Instrumental / Remix / TV-Size editions), while prioritizing 24-bit / high-sample-rate Hi-Res lossless files.
-  - **Lossless-Only Guard**: Enabled by default so only true lossless formats (`FLAC / WAV / ALAC / AIFF / APE / WV / DSD`) replace official streams.
-  - **Play Your Own Copy of Delisted Tracks**: When a private server is configured, allows clicking grayed-out NetEase tracks to play your own lossless copy from your private server; falls back cleanly to `unavailable` if not owned.
-  - **Resilient Fallback & Connection Test**: Includes a built-in **Test Connection** button (`testConnection`) and optional playback badge toast, with a 4.5s timeout fallback to official NetEase streaming.
+- **Multi-Backend Hi-Fi Lossless Resolver (`hifi-backend.js`, `hifi-webdav.js`)**:
+  - **Navidrome / OpenSubsonic (`subsonic`)**: Standard Subsonic API v1.16.1 (`ping`, `search3`, `stream?format=raw`) with salted MD5 tokens, optional plain-password compatibility mode, and OpenSubsonic ReplayGain pass-through.
+  - **Jellyfin / Emby (`jellyfin`)**: Supports username/password auth or direct API Key via `X-Emby-Token` headers and `/Audio/{id}/stream?static=true` zero-transcode streaming.
+  - **WebDAV (`webdav`)**: Connects directly to your NAS, Nextcloud, AList, or OpenList library using UTF-8 Basic Auth via the `Authorization` header (credentials are never embedded in URLs or logged). Uses bounded recursive `PROPFIND` indexing (max depth 3, max 1,500 entries, 5s timeout, 10-minute in-memory index cache), heuristic filename/directory metadata extraction, lossless format matching (`.flac`, `.wav`, `.alac`, `.aiff`, `.ape`, `.wv`, `.dsf`, `.dff`; plus `.mp3`/`.m4a` when `hifiLosslessOnly` is disabled), and `PROPFIND Depth: 0` / `OPTIONS` connection testing.
+  - **Internet Archive Live Music Archive (`archive`)**: Connects to the official `archive.org` `collection:etree` API for legal, artist-authorized 16/24-bit public live FLAC recordings only (not commercial studio catalogs). Requires zero local server setup — convenient for immediately verifying lossless playback.
+- **Strict Anti-Mismatch Scoring**: Matches candidates by normalized title, artist overlap, album bonus, duration tolerance (±15s), and version-flag consistency (prevents studio tracks from matching Live / Instrumental / Remix / TV-Size editions), while prioritizing 24-bit / high-sample-rate Hi-Res lossless files.
+- **Lossless-Only Guard & Owned Delisted Tracks**:
+  - `hifiLosslessOnly` (enabled by default) ensures only true lossless files replace official streams.
+  - `hifiTryUnavailable` allows clicking grayed-out NetEase tracks to play your own lossless copy from your private server; falls back cleanly to `unavailable` if not owned.
+- **Track Context Menu & Diagnostics**:
+  - **Check Hi-Fi match status (`hifi-status`)**: Right-click any track to show a toast confirming whether it last played from your Hi-Fi backend (with audio format badge) or fell back to the official NetEase stream.
+  - **Clear Hi-Fi match cache (`hifi-clear-cache`)**: Clears match, WebDAV directory index, and playback status caches, and invalidates host stream cache (`host.cache.invalidate("stream")`) when available.
+  - Built-in **Test Connection** button (`testConnection`), optional playback badge toast (`hifiShowToast`), and resilient 4.5s timeout fallback to official NetEase streaming.
 
 ---
 
@@ -26,26 +32,83 @@ An open-source hybrid music source plugin for **YesPlayMusic 3.2+**. It keeps th
 
 Requires **YesPlayMusic 3.2.0 or newer**:
 
+### Option 1: Install from GitHub or Release Zip
 1. Open YesPlayMusic → **Settings → Plugins → Install Plugin**.
-2. Paste `https://github.com/Yukikaze2233/ypm-plugin-netease-hifi` (or install from a local folder / release zip).
+2. Paste `https://github.com/Yukikaze2233/ypm-plugin-netease-hifi` (or download `ypm-plugin-netease-hifi-v*.zip` from [GitHub Releases](https://github.com/Yukikaze2233/ypm-plugin-netease-hifi/releases)).
 3. Click the bottom-left avatar to switch the active music source to **NetEase Cloud Music · Hi-Fi Hybrid** and sign in via QR code.
-4. *(Optional)* Open the plugin's Settings, select **Navidrome / OpenSubsonic** or **Jellyfin / Emby**, enter your server URL and credentials, and click **Test Connection**.
+
+### Option 2: One-Click Local Deployment on Windows (Development / Testing)
+Use [scripts/install-local.ps1](scripts/install-local.ps1) (Windows PowerShell 5.1 compatible) to cleanly sync ONLY the runtime plugin files (`plugin.json`, `*.js`, `icon.jpg`, `LICENSE`, `THIRD_PARTY_NOTICES.md`, `README.md`, `README.zh-CN.md`, `locales/`) into `%APPDATA%\YesPlayMusic-go\plugins\yukikaze.netease-hifi` (excluding `.git`, `test`, `scripts`, `docs`, `.github`):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\install-local.ps1
+```
+
+Pass `-DryRun` to preview the exact runtime file list before copying.
+
+---
+
+## One-Click Local Navidrome Setup (Windows)
+
+Need a lightweight, open-source local lossless server? Run [scripts/setup-navidrome.ps1](scripts/setup-navidrome.ps1) (Windows PowerShell 5.1 compatible) to automatically fetch the latest official Windows x64 [Navidrome](https://github.com/navidrome/navidrome) release, verify its SHA256 checksum against the official checksums file, extract `navidrome.exe`, generate a lossless-friendly `navidrome.toml` (`TranscodingCacheSize = "0"`), and create `start-navidrome.cmd` + `stop-navidrome.cmd`:
+
+```powershell
+# Preview planned configuration without downloading or writing files
+powershell -ExecutionPolicy Bypass -File .\scripts\setup-navidrome.ps1 -DryRun
+
+# Default installation (InstallDir: D:\软件\Navidrome, MusicFolder: D:\Music, Port: 4533)
+powershell -ExecutionPolicy Bypass -File .\scripts\setup-navidrome.ps1
+
+# Custom paths and optional curl.exe proxy
+powershell -ExecutionPolicy Bypass -File .\scripts\setup-navidrome.ps1 `
+    -InstallDir 'D:\软件\Navidrome' `
+    -MusicFolder 'D:\Music' `
+    -Port 4533 `
+    -Proxy 'socks5h://127.0.0.1:7890'
+```
+
+### Configuring a Hi-Fi Backend in Plugin Settings
+
+| Backend (`hifiBackend`) | Example `hifiServer` | Credentials (`hifiUsername` / `hifiPassword`) |
+| :--- | :--- | :--- |
+| **Navidrome / OpenSubsonic** (`subsonic`) | `http://127.0.0.1:4533` | Navidrome / Subsonic username & password |
+| **Jellyfin / Emby** (`jellyfin`) | `http://127.0.0.1:8096` | Username & password, or leave username blank and put API Key in password |
+| **WebDAV** (`webdav`) | `http://127.0.0.1:5244/dav/Music` | Optional Basic Auth username & password (sent via `Authorization` header) |
+| **Internet Archive Live Music Archive** (`archive`) | *(Not required)* | *(Not required — public authorized live FLAC archive only)* |
+
+Click **Test Connection** in plugin settings to verify connectivity before saving.
+
+---
+
+## Legal Lossless Library & Windows USB DAC Guide
+
+Read our comprehensive Chinese guide [docs/LEGAL_LOSSLESS_SOURCES.md](docs/LEGAL_LOSSLESS_SOURCES.md) covering:
+- **DRM-Free Legal Hi-Res / Lossless Stores**: OTOTOY, mora, BOOTH (Japanese / ACG / Doujin), Qobuz Download Store, Bandcamp, Presto Music (Western / Indie / OST / Classical), plus bit-exact CD ripping with Exact Audio Copy (EAC).
+- **Legal Free Lossless Test Sources**: Internet Archive Live Music Archive (16/24-bit live FLAC) and 2L HiRes Classical Test Bench.
+- **Step-by-Step Workflow**: Organizing `D:\Music` → running `scripts/setup-navidrome.ps1` → configuring YesPlayMusic plugin.
+- **Windows USB DAC / Dongle Hi-Fi Tips**: Keeping Windows shared mode at `24-bit / 48kHz` for compatibility with older games (such as *Company of Heroes 2*) while using WASAPI Exclusive / ASIO for bit-perfect music playback.
 
 ---
 
 ## Permissions
 
-Declared in `plugin.json` using least privilege:
-- `music.163.com`, `interfacepc.music.163.com`, `clientlog.music.163.com`: Official NetEase endpoints.
-- `{setting:hifiServer}`: Only the self-hosted server address configured by the user (no `*` wildcard).
+Declared in `plugin.json` using least privilege (zero `*` wildcards):
+- `music.163.com`, `interfacepc.music.163.com`, `clientlog.music.163.com`: Official NetEase Cloud Music endpoints.
+- `archive.org`: Official Internet Archive API for the optional legal Live Music Archive (`archive`) backend.
+- `{setting:hifiServer}`: Only the self-hosted server address configured by the user.
 
 ---
 
-## Testing
+## Testing, CI & Automated Releases
+
+Run the full unit test suite locally on Node.js 22+:
 
 ```bash
 node --experimental-vm-modules --test test/*.test.mjs
 ```
+
+- **CI ([.github/workflows/ci.yml](.github/workflows/ci.yml))**: Runs on every push and pull request (`ubuntu-latest`, Node 22) to validate `plugin.json` schema/security rules (including enforcing no `*` wildcards) and execute `test/*.test.mjs`.
+- **Release ([.github/workflows/release.yml](.github/workflows/release.yml))**: Triggered by pushing a `v*` tag. Runs the full test suite, packages ONLY the clean runtime plugin files (`plugin.json`, `*.js`, `icon.jpg`, `LICENSE`, `THIRD_PARTY_NOTICES.md`, `README.md`, `README.zh-CN.md`, `locales/*.json`) into `ypm-plugin-netease-hifi-${GITHUB_REF_NAME}.zip` (with SHA256 checksum), and publishes a GitHub Release compatible with YesPlayMusic 3.2+ one-click install and updates.
 
 ---
 

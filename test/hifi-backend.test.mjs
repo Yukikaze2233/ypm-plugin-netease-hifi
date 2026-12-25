@@ -14,6 +14,8 @@ async function runtime(initialSettings = {}) {
   const store = new Map();
   const requests = [];
   const toasts = [];
+  const invalidatedCaches = [];
+  const warnings = [];
   let payload = null;
   const env = {
     settings: { ...initialSettings },
@@ -24,7 +26,13 @@ async function runtime(initialSettings = {}) {
     URLSearchParams,
     TextEncoder,
     AbortSignal,
-    console: { log: () => {}, info: () => {}, warn: () => {}, error: () => {}, debug: () => {} },
+    console: {
+      log: () => {},
+      info: () => {},
+      warn: (...args) => warnings.push(args.join(" ")),
+      error: () => {},
+      debug: () => {},
+    },
     setTimeout: (fn, ms) => setTimeout(fn, Math.min(ms, 1)),
     host: {
       setting: (key) => env.settings[key] ?? "",
@@ -43,22 +51,36 @@ async function runtime(initialSettings = {}) {
       },
       signInPrompt: () => {},
       ui: { toast: (msg) => toasts.push(msg) },
+      cache: { invalidate: (scope) => invalidatedCaches.push(scope) },
     },
     fetch: async (url, init = {}) => {
       const snap = payload;
       requests.push({ url: String(url), init, payload: snap });
       if (!env.reply) {
-        return { ok: true, status: 200, headers: { getSetCookie: () => [] }, json: async () => ({ code: 200 }) };
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => null, getSetCookie: () => [] },
+          json: async () => ({ code: 200 }),
+          text: async () => "",
+        };
       }
       const res = await env.reply(String(url), init, snap);
       if (res instanceof Error) throw res;
       const status = res?.__status ?? 200;
       const body = res?.__body !== undefined ? res.__body : res;
+      const rawHeaders = Object.fromEntries(
+        Object.entries(res?.__headers || {}).map(([k, v]) => [k.toLowerCase(), String(v)]),
+      );
       return {
         ok: status >= 200 && status < 300,
         status,
-        headers: { getSetCookie: () => [] },
+        headers: {
+          get: (name) => rawHeaders[String(name).toLowerCase()] ?? null,
+          getSetCookie: () => [],
+        },
         json: async () => body,
+        text: async () => (typeof body === "string" ? body : JSON.stringify(body)),
       };
     },
   });
@@ -78,9 +100,12 @@ async function runtime(initialSettings = {}) {
     store,
     requests,
     toasts,
+    invalidatedCaches,
+    warnings,
     plugin: main.namespace,
     models: modules.get(path.join(root, "models.js")).namespace,
     hifi: modules.get(path.join(root, "hifi-backend.js")).namespace,
+    webdav: modules.get(path.join(root, "hifi-webdav.js")).namespace,
   };
 }
 
@@ -310,4 +335,423 @@ test("testConnection 正确校验未开启、Subsonic 与 Jellyfin 连通性", a
     settings: { hifiBackend: "jellyfin", hifiServer: "http://127.0.0.1:8096", hifiPassword: "key" },
   });
   assert.match(jfMsg, /Jellyfin Server HomeNAS 10\.10\.0/);
+});
+
+test("WebDAV XML 解析支持多种命名空间、实体转义、404 propstat 过滤与目录识别", async () => {
+  const { webdav } = await runtime();
+  const xml = `<?xml version="1.0" encoding="utf-8"?>
+  <!-- WebDAV multistatus fixture -->
+  <D:multistatus xmlns:D="DAV:" xmlns:ns0="http://example.invalid/ns">
+    <D:response>
+      <D:href>/dav/Music/</D:href>
+      <D:propstat>
+        <D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop>
+        <D:status>HTTP/1.1 200 OK</D:status>
+      </D:propstat>
+    </D:response>
+    <d:response>
+      <d:href>/dav/Music/Simon%20%26%20Garfunkel/</d:href>
+      <d:propstat>
+        <d:prop>
+          <d:resourcetype><d:collection /></d:resourcetype>
+          <d:displayname>Simon &amp; Garfunkel</d:displayname>
+        </d:prop>
+        <d:status>HTTP/1.1 200 OK</d:status>
+      </d:propstat>
+    </d:response>
+    <response xmlns="DAV:">
+      <href>/dav/Music/01%20-%20Rock%20%26amp%3B%20Roll.flac</href>
+      <propstat>
+        <prop>
+          <resourcetype/>
+          <getcontentlength>42123456</getcontentlength>
+          <getcontenttype>audio/flac</getcontenttype>
+          <displayname><![CDATA[01 - Rock & Roll.flac]]></displayname>
+        </prop>
+        <status>HTTP/1.1 200 OK</status>
+      </propstat>
+      <propstat>
+        <prop><resourcetype><collection/></resourcetype></prop>
+        <status>HTTP/1.1 404 Not Found</status>
+      </propstat>
+    </response>
+  </D:multistatus>`;
+
+  const items = webdav.parsePropfindXml(xml);
+  assert.equal(items.length, 3);
+  assert.equal(items[0].isCollection, true);
+  assert.equal(items[1].isCollection, true);
+  assert.equal(items[1].displayName, "Simon & Garfunkel");
+  assert.equal(items[2].isCollection, false);
+  assert.equal(items[2].size, 42123456);
+  assert.equal(items[2].contentType, "audio/flac");
+  assert.equal(items[2].displayName, "01 - Rock & Roll.flac");
+});
+
+test("WebDAV Basic Auth 正确支持 UTF-8 凭据且 normalizeServerUrl 剥离内联凭据", async () => {
+  const { webdav, hifi } = await runtime();
+  const asciiHeader = webdav.buildWebdavAuthHeader({ username: "admin", password: "p@ss:word" });
+  assert.equal(asciiHeader, `Basic ${Buffer.from("admin:p@ss:word", "utf8").toString("base64")}`);
+
+  const utf8Header = webdav.buildWebdavAuthHeader({ username: "雪风", password: "密码🎵" });
+  assert.equal(utf8Header, `Basic ${Buffer.from("雪风:密码🎵", "utf8").toString("base64")}`);
+
+  assert.equal(webdav.buildWebdavAuthHeader({ username: "", password: "" }), "");
+  assert.equal(hifi.normalizeServerUrl("http://secretUser:secretPass@192.168.1.9:5244/dav/Music/"), "http://192.168.1.9:5244/dav/Music");
+});
+
+test("WebDAV 启发式路径与文件名解析覆盖常见目录布局和 Hi-Res 规格标注", async () => {
+  const { webdav } = await runtime();
+
+  const rootPair = webdav.parseWebdavPathMeta(["Shin Sakiura - Night Running.flac"]);
+  assert.equal(rootPair.title, "Night Running");
+  assert.deepEqual(json(rootPair.artists), ["Shin Sakiura"]);
+  assert.equal(rootPair.suffix, "flac");
+
+  const nestedAlbum = webdav.parseWebdavPathMeta([
+    "TK from 凛として時雨",
+    "Fantastic Magic [FLAC]",
+    "Disc 1",
+    "01. Unravel [24bit-96kHz].flac",
+  ]);
+  assert.equal(nestedAlbum.title, "Unravel");
+  assert.deepEqual(json(nestedAlbum.artists), ["TK from 凛として時雨"]);
+  assert.equal(nestedAlbum.album, "Fantastic Magic");
+  assert.equal(nestedAlbum.bitDepth, 24);
+  assert.equal(nestedAlbum.samplingRate, 96000);
+
+  const genericWrapper = webdav.parseWebdavPathMeta([
+    "Lossless",
+    "坂上なち - Sakura Horizon",
+    "02 - サクラ・ホライズン.wav",
+  ]);
+  assert.equal(genericWrapper.title, "サクラ・ホライズン");
+  assert.deepEqual(json(genericWrapper.artists), ["坂上なち"]);
+  assert.equal(genericWrapper.album, "Sakura Horizon");
+  assert.equal(genericWrapper.suffix, "wav");
+
+  // 含版本后缀的曲名不得误把歌名拆成歌手。
+  const instTrack = webdav.parseWebdavPathMeta([
+    "坂上なち",
+    "Sakura Horizon",
+    "04 - サクラ・ホライズン - Instrumental.flac",
+  ]);
+  assert.equal(instTrack.title, "サクラ・ホライズン - Instrumental");
+  assert.deepEqual(json(instTrack.artists), ["坂上なち"]);
+
+  // 非补零数字开头的曲名（如 21 Guns）保留完整曲名。
+  const numericTitle = webdav.parseWebdavPathMeta(["Green Day", "21 Guns.flac"]);
+  assert.equal(numericTitle.title, "21 Guns");
+  assert.deepEqual(json(numericTitle.artists), ["Green Day"]);
+});
+
+test("WebDAV 递归 PROPFIND（限深 3 层、同源隔离、缓存与 Basic Auth 直通流）正常工作", async () => {
+  const r = await runtime({
+    hifiBackend: "webdav",
+    hifiServer: "http://192.168.1.20:5244/dav/Music",
+    hifiUsername: "nasuser",
+    hifiPassword: "nas-secret-password",
+    hifiLosslessOnly: "true",
+    hifiShowToast: "true",
+  });
+
+  const expectedAuth = `Basic ${Buffer.from("nasuser:nas-secret-password", "utf8").toString("base64")}`;
+  const davDirs = {
+    "http://192.168.1.20:5244/dav/Music/": `
+      <D:multistatus xmlns:D="DAV:">
+        <D:response><D:href>/dav/Music/</D:href><D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop></D:propstat></D:response>
+        <D:response><D:href>/dav/Music/Aimer/</D:href><D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop></D:propstat></D:response>
+        <D:response><D:href>/dav/Music/Aimer%20-%20Brave%20Shine.mp3</D:href><D:propstat><D:prop><D:resourcetype/><D:getcontentlength>9000000</D:getcontentlength></D:prop></D:propstat></D:response>
+        <D:response><D:href>https://evil.invalid/steal.flac</D:href><D:propstat><D:prop><D:resourcetype/></D:prop></D:propstat></D:response>
+        <D:response><D:href>/dav/Private/escape.flac</D:href><D:propstat><D:prop><D:resourcetype/></D:prop></D:propstat></D:response>
+      </D:multistatus>`,
+    "http://192.168.1.20:5244/dav/Music/Aimer/": `
+      <D:multistatus xmlns:D="DAV:">
+        <D:response><D:href>/dav/Music/Aimer/</D:href><D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop></D:propstat></D:response>
+        <D:response><D:href>/dav/Music/Aimer/DAWN/</D:href><D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop></D:propstat></D:response>
+      </D:multistatus>`,
+    "http://192.168.1.20:5244/dav/Music/Aimer/DAWN/": `
+      <D:multistatus xmlns:D="DAV:">
+        <D:response><D:href>/dav/Music/Aimer/DAWN/</D:href><D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop></D:propstat></D:response>
+        <D:response><D:href>/dav/Music/Aimer/DAWN/Disc%201/</D:href><D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop></D:propstat></D:response>
+      </D:multistatus>`,
+    "http://192.168.1.20:5244/dav/Music/Aimer/DAWN/Disc%201/": `
+      <D:multistatus xmlns:D="DAV:">
+        <D:response><D:href>/dav/Music/Aimer/DAWN/Disc%201/</D:href><D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop></D:propstat></D:response>
+        <D:response><D:href>/dav/Music/Aimer/DAWN/Disc%201/03%20-%20Brave%20Shine%20%5B24bit-96kHz%5D.flac</D:href><D:propstat><D:prop><D:resourcetype/><D:getcontentlength>68000000</D:getcontentlength><D:getcontenttype>audio/flac</D:getcontenttype></D:prop></D:propstat></D:response>
+        <D:response><D:href>/dav/Music/Aimer/DAWN/Disc%201/TooDeep/</D:href><D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop></D:propstat></D:response>
+      </D:multistatus>`,
+  };
+
+  r.env.reply = (url, init) => {
+    if (init.method === "PROPFIND") {
+      assert.equal(init.headers.Depth, "1");
+      assert.equal(init.headers.Authorization, expectedAuth);
+      const xml = davDirs[url];
+      if (!xml) throw new Error(`unexpected depth/url crawled: ${url}`);
+      return { __status: 207, __body: xml };
+    }
+    throw new Error(`unexpected request: ${url}`);
+  };
+
+  r.models.track({
+    id: 555001,
+    name: "Brave Shine",
+    ar: [{ id: 1, name: "Aimer" }],
+    al: { id: 2, name: "DAWN" },
+    dt: 233000,
+  });
+
+  const s1 = await r.plugin.stream({ id: "555001" });
+  assert.equal(s1.url, "http://192.168.1.20:5244/dav/Music/Aimer/DAWN/Disc%201/03%20-%20Brave%20Shine%20%5B24bit-96kHz%5D.flac");
+  assert.equal(s1.headers.Authorization, expectedAuth);
+  assert.equal(s1.type, "flac");
+  assert.equal(s1.quality, "hires");
+  assert.equal(s1.size, 68000000);
+  // 深度 3 处停止，绝不递归请求 TooDeep/，且不会向跨域地址发送凭据。
+  assert.equal(r.requests.filter((q) => q.init.method === "PROPFIND").length, 4);
+  assert.ok(!r.requests.some((q) => q.url.includes("TooDeep") || q.url.includes("evil.invalid")));
+  assert.match(r.toasts.at(-1), /WebDAV Hi-Res \(FLAC 24bit 96kHz\)/);
+
+  // 第二首曲目复用 10 分钟内存索引缓存，不再重复发起 PROPFIND。
+  r.models.track({ id: 555002, name: "Brave Shine", ar: [{ name: "Aimer" }], al: { name: "DAWN" } });
+  const before = r.requests.length;
+  const s2 = await r.plugin.stream({ id: "555002" });
+  assert.equal(s2.url, s1.url);
+  assert.equal(r.requests.length, before);
+
+  // 关闭 hifiLosslessOnly 时允许索引并匹配 MP3/M4A；开启时拒绝仅有的有损文件并静默回退。
+  const rLossy = await runtime({
+    hifiBackend: "webdav",
+    hifiServer: "http://192.168.1.20:5244/dav/LossyOnly",
+    hifiUsername: "nasuser",
+    hifiPassword: "nas-secret-password",
+    hifiLosslessOnly: "true",
+    hifiShowToast: "false",
+  });
+  rLossy.env.reply = (url, init) => {
+    if (init.method === "PROPFIND") {
+      return {
+        __status: 207,
+        __body: `<D:multistatus xmlns:D="DAV:">
+          <D:response><D:href>/dav/LossyOnly/</D:href><D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop></D:propstat></D:response>
+          <D:response><D:href>/dav/LossyOnly/Aimer%20-%20Ref%20Rain.m4a</D:href><D:propstat><D:prop><D:resourcetype/><D:getcontentlength>8500000</D:getcontentlength></D:prop></D:propstat></D:response>
+        </D:multistatus>`,
+      };
+    }
+    if (url.endsWith("/eapi/song/enhance/player/url/v1")) {
+      return { code: 200, data: [{ url: "https://m8.music.126.net/official.mp3", type: "mp3", level: "exhigh" }] };
+    }
+    throw new Error(`unexpected url: ${url}`);
+  };
+  rLossy.models.track({ id: 555004, name: "Ref Rain", ar: [{ name: "Aimer" }] });
+  const onlyLosslessRes = await rLossy.plugin.stream({ id: "555004" });
+  assert.equal(onlyLosslessRes.url, "https://m8.music.126.net/official.mp3");
+
+  rLossy.env.settings.hifiLosslessOnly = "false";
+  const allowLossyRes = await rLossy.plugin.stream({ id: "555004" });
+  assert.equal(allowLossyRes.url, "http://192.168.1.20:5244/dav/LossyOnly/Aimer%20-%20Ref%20Rain.m4a");
+  assert.equal(allowLossyRes.type, "m4a");
+  assert.equal(allowLossyRes.quality, "high");
+  assert.equal(allowLossyRes.headers.Authorization, expectedAuth);
+
+  // 异常回退时日志中绝不泄露 Basic 凭据或密码。
+  const rErr = await runtime({
+    hifiBackend: "webdav",
+    hifiServer: "http://192.168.1.20:5244/dav/Broken",
+    hifiUsername: "nasuser",
+    hifiPassword: "top-secret-password",
+  });
+  rErr.env.reply = (url, init) => {
+    if (init.method === "PROPFIND") {
+      return new Error(`connect failed with Basic ${Buffer.from("nasuser:top-secret-password").toString("base64")}`);
+    }
+    if (url.endsWith("/eapi/song/enhance/player/url/v1")) {
+      return { code: 200, data: [{ url: "https://m8.music.126.net/safe-fallback.mp3", type: "mp3", level: "exhigh" }] };
+    }
+    throw new Error(`unexpected url: ${url}`);
+  };
+  rErr.models.track({ id: 555005, name: "Any", ar: [{ name: "Artist" }] });
+  const fallback = await rErr.plugin.stream({ id: "555005" });
+  assert.equal(fallback.url, "https://m8.music.126.net/safe-fallback.mp3");
+  assert.ok(rErr.warnings.length >= 1);
+  assert.ok(rErr.warnings.every((w) => !w.includes("top-secret-password") && !w.includes(Buffer.from("nasuser:top-secret-password").toString("base64"))));
+});
+
+test("testConnection 校验 WebDAV（PROPFIND Depth 0、OPTIONS 回退与 401 鉴权失败）", async () => {
+  const r = await runtime();
+
+  await assert.rejects(
+    r.plugin.testConnection({ settings: { hifiBackend: "webdav", hifiServer: "" } }),
+    (e) => e.code === "setup",
+  );
+
+  // 1) PROPFIND Depth: 0 返回 207
+  r.env.reply = (url, init) => {
+    assert.equal(url, "http://127.0.0.1:5244/dav/Music/");
+    assert.equal(init.method, "PROPFIND");
+    assert.equal(init.headers.Depth, "0");
+    return { __status: 207, __headers: { Server: "AList-WebDAV" }, __body: "<D:multistatus xmlns:D='DAV:'/>" };
+  };
+  const okMsg = await r.plugin.testConnection({
+    settings: { hifiBackend: "webdav", hifiServer: "http://127.0.0.1:5244/dav/Music", hifiUsername: "u", hifiPassword: "p" },
+  });
+  assert.match(okMsg, /WebDAV \(AList-WebDAV\)/);
+
+  // 2) PROPFIND 返回 405 时自动回退 OPTIONS 探测 DAV 能力
+  r.env.reply = (_url, init) => {
+    if (init.method === "PROPFIND") return { __status: 405, __body: "" };
+    if (init.method === "OPTIONS") return { __status: 200, __headers: { DAV: "1, 2", Server: "Nextcloud" }, __body: "" };
+    throw new Error(`unexpected method: ${init.method}`);
+  };
+  const optMsg = await r.plugin.testConnection({
+    settings: { hifiBackend: "webdav", hifiServer: "http://127.0.0.1:8080/remote.php/dav", hifiUsername: "u", hifiPassword: "p" },
+  });
+  assert.match(optMsg, /WebDAV \(Nextcloud\)/);
+
+  // 3) 401 报错不泄露密码
+  r.env.reply = () => ({ __status: 401, __body: "" });
+  await assert.rejects(
+    r.plugin.testConnection({
+      settings: { hifiBackend: "webdav", hifiServer: "http://127.0.0.1:5244/dav", hifiUsername: "u", hifiPassword: "super-secret-password" },
+    }),
+    (e) => /用户名或密码错误/.test(e.message) && !e.message.includes("super-secret-password"),
+  );
+});
+
+test("Internet Archive 合法现场无损档案后端支持零配置测通与 24-bit 现场 FLAC 匹配", async () => {
+  const r = await runtime({
+    hifiBackend: "archive",
+    hifiLosslessOnly: "true",
+    hifiShowToast: "true",
+  });
+
+  r.env.reply = (url) => {
+    assert.ok(url.startsWith("https://archive.org/"), `only archive.org allowed, got ${url}`);
+    if (url.startsWith("https://archive.org/advancedsearch.php")) {
+      return {
+        response: {
+          numFound: 254321,
+          docs: [{
+            identifier: "gd1977-05-08.sbd.test",
+            title: "Grateful Dead Live at Barton Hall",
+            creator: "Grateful Dead",
+          }],
+        },
+      };
+    }
+    if (url === "https://archive.org/metadata/gd1977-05-08.sbd.test") {
+      return {
+        metadata: {
+          title: "Grateful Dead Live at Barton Hall",
+          creator: "Grateful Dead",
+        },
+        files: [
+          {
+            name: "flac24/gd77-05-08d1t02.flac",
+            source: "original",
+            format: "24bit Flac",
+            title: "Loser",
+            creator: "Grateful Dead",
+            length: "07:11",
+            size: "86000000",
+          },
+          {
+            name: "gd77-05-08d1t02.mp3",
+            source: "derivative",
+            format: "VBR MP3",
+            title: "Loser",
+            creator: "Grateful Dead",
+            length: "431",
+            size: "9000000",
+          },
+        ],
+      };
+    }
+    throw new Error(`unexpected url: ${url}`);
+  };
+
+  // 无需填写 hifiServer 即可连接测试成功
+  const connMsg = await r.plugin.testConnection({ settings: { hifiBackend: "archive" } });
+  assert.match(connMsg, /Internet Archive Live Music Archive \(254321\)/);
+
+  r.models.track({
+    id: 666001,
+    name: "Loser",
+    ar: [{ id: 1, name: "Grateful Dead" }],
+    dt: 431000,
+  });
+
+  const s = await r.plugin.stream({ id: "666001" });
+  assert.equal(s.url, "https://archive.org/download/gd1977-05-08.sbd.test/flac24/gd77-05-08d1t02.flac");
+  assert.equal(s.type, "flac");
+  assert.equal(s.quality, "hires");
+  assert.match(r.toasts.at(-1), /Internet Archive Hi-Res \(FLAC 24bit\)/);
+});
+
+test("trackMenu 与 menuAction 支持查看无损匹配状态与清除 Hi-Fi 及音频流缓存", async () => {
+  const r = await runtime({
+    hifiBackend: "webdav",
+    hifiServer: "http://127.0.0.1:5244/dav/Music",
+    hifiUsername: "u",
+    hifiPassword: "p",
+    hifiShowToast: "false",
+  });
+
+  const menu = r.plugin.trackMenu({ track: { id: "700001", source: "yukikaze.netease-hifi" } });
+  assert.ok(menu.some((item) => item.id === "hifi-status"));
+  assert.ok(menu.some((item) => item.id === "hifi-clear-cache"));
+
+  // 1) 未播放前查询状态
+  r.plugin.menuAction({ id: "hifi-status", track: { id: "700001" } });
+  assert.match(r.toasts.at(-1), /尚未播放此曲/);
+
+  // 2) 命中 WebDAV 无损后查询状态显示对应格式徽标
+  let propfindCount = 0;
+  r.env.reply = (url, init) => {
+    if (init.method === "PROPFIND") {
+      propfindCount++;
+      return {
+        __status: 207,
+        __body: `<D:multistatus xmlns:D="DAV:">
+          <D:response><D:href>/dav/Music/</D:href><D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop></D:propstat></D:response>
+          <D:response><D:href>/dav/Music/Artist%20X%20-%20Track%20Y.flac</D:href><D:propstat><D:prop><D:resourcetype/><D:getcontentlength>32000000</D:getcontentlength></D:prop></D:propstat></D:response>
+        </D:multistatus>`,
+      };
+    }
+    if (url.endsWith("/eapi/song/enhance/player/url/v1")) {
+      return { code: 200, data: [{ url: "https://m8.music.126.net/fallback.mp3", type: "mp3", level: "exhigh", br: 320000 }] };
+    }
+    throw new Error(`unexpected url: ${url}`);
+  };
+
+  r.models.track({ id: "700001", name: "Track Y", ar: [{ name: "Artist X" }], dt: 200000 });
+  await r.plugin.stream({ id: "700001" });
+  r.plugin.menuAction({ id: "hifi-status", track: { id: "700001" } });
+  assert.match(r.toasts.at(-1), /WebDAV 无损 \(FLAC\)/);
+
+  // 3) 未命中回退网易云官方流后，查询状态准确报告官方流
+  r.models.track({ id: "700002", name: "Not On NAS", ar: [{ name: "Someone Else" }], dt: 200000 });
+  await r.plugin.stream({ id: "700002", quality: "high" });
+  r.plugin.menuAction({ id: "hifi-status", track: { id: "700002" } });
+  assert.match(r.toasts.at(-1), /网易云官方流（MP3 exhigh）/);
+
+  // 4) 清除缓存会清空内存索引/状态并调用 host.cache.invalidate("stream")
+  assert.equal(propfindCount, 1);
+  r.plugin.menuAction({ id: "hifi-clear-cache", track: { id: "700001" } });
+  assert.deepEqual(r.invalidatedCaches, ["stream"]);
+  assert.match(r.toasts.at(-1), /已清除 Hi-Fi 匹配与音频流缓存/);
+
+  // 清除后状态恢复为未播放，且再次播放会重新发起 PROPFIND 索引
+  r.plugin.menuAction({ id: "hifi-status", track: { id: "700001" } });
+  assert.match(r.toasts.at(-1), /尚未播放此曲/);
+
+  r.models.track({ id: "700001", name: "Track Y", ar: [{ name: "Artist X" }], dt: 200000 });
+  await r.plugin.stream({ id: "700001" });
+  assert.equal(propfindCount, 2);
+
+  // 5) 关闭 Hi-Fi 后端时查询未播曲目提示已关闭
+  r.env.settings.hifiBackend = "";
+  r.plugin.menuAction({ id: "hifi-status", track: { id: "700099" } });
+  assert.match(r.toasts.at(-1), /Hi-Fi 无损后端未开启/);
 });

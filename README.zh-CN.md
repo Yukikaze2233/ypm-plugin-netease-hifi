@@ -2,60 +2,113 @@
 
 [English](README.md) | 简体中文
 
-面向 **YesPlayMusic 3.2+** 的开源混合音乐源插件：保留完整的**网易云音乐账号、歌单、红心、每日推荐、云盘、逐字歌词与评论**体验，并在播放时支持**优先从你自己的私有 Hi-Fi 无损服务器（Navidrome / OpenSubsonic 或 Jellyfin / Emby）精准匹配原始无损音频流**；当私有库未命中或离线时，自动无缝回退到你登录的网易云官方音频流。
+面向 **YesPlayMusic 3.2+** 的开源混合音乐源插件：保留完整的**网易云音乐账号、歌单、红心、每日推荐、云盘、逐字歌词与评论**体验，并在播放时支持**优先从你自己的私有 Hi-Fi 无损服务器（Navidrome / OpenSubsonic、Jellyfin / Emby 或 WebDAV）**——或合法公开的 **Internet Archive 现场无损档案**——精准匹配原始无损音频流；当未命中或服务器离线时，自动无缝回退到你登录的网易云官方音频流。
 
-> **合规声明**：本插件仅连接你自己的网易云官方账号及你自行部署并拥有访问权限的私有音乐服务器。严格遵循账号会员、地区与版权权限，**不提供任何破解会员、解锁变灰盗链或下载功能**。
+> **合规声明**：本插件仅连接你自己的网易云官方账号、你自行部署并拥有访问权限的私有音乐服务器，以及（可选）合法授权公开的 **Internet Archive 现场音乐档案库（`archive.org`）**。严格遵循账号会员、地区与版权权限，**不提供任何破解会员、解锁变灰盗链或下载功能**。
 
 ---
 
 ## 核心特性
 
-- **完整继承网易云生态**：基于 [lymzzyh/ypm-plugin-netease](https://github.com/lymzzyh/ypm-plugin-netease)（MIT），支持扫码登录、歌单管理、红心、每日推荐、私人 FM、心动模式、云盘、逐字歌词（YRC）、评论与听歌记录上报。
+- **完整继承网易云生态**：基于 [lymzzyh/ypm-plugin-netease](https://github.com/lymzzyh/ypm-plugin-netease)（MIT），支持扫码登录、歌单管理、红心、每日推荐、私人 FM、心动模式、云盘、逐字歌词（YRC）、评论、听歌记录上报与 9 种语言本地化（`de`、`en`、`es`、`fr`、`ja`、`ko`、`ru`、`zh-CN`、`zh-TW`）。
 - **官方音质全档位支持**：除标准、高音质、无损、Hi-Res 外，补充支持网易云官方的 **沉浸环绕声 (`sky`)** 与 **超清母带 (`jymaster`)**（视你的账号会员权限自动降级）。
-- **私有 Hi-Fi 无损后端自动替换 (`hifi-backend.js`)**：
-  - 支持 **Navidrome / OpenSubsonic**（`search3` + `stream?format=raw` 原始无损直通，支持 MD5 令牌鉴权、明文密码兼容及 OpenSubsonic `replayGain` 字段透传）。
-  - 支持 **Jellyfin / Emby**（账号密码或 API Key 鉴权，通过 `X-Emby-Token` 请求头安全传递凭据，`/Audio/{id}/stream?static=true` 零转码直通）。
-  - **严格防误配评分引擎**：综合标题归一化、多歌手交集、专辑匹配、时长容差（±15 秒内）以及版本标签校验（防止原版误匹配到 Live / 伴奏 / Remix / TV Size），并优先挑选 24-bit / 高采样率 Hi-Res 无损文件。
-  - **可选「仅无损替换」**：默认开启，确保只匹配 `FLAC / WAV / ALAC / AIFF / APE / WV / DSD` 等真无损格式，避免被有损文件替代。
-  - **可选「变灰曲目尝试私有库」**：配置私有库后，允许点击网易云变灰曲目以播放你私有库中合法收藏的无损文件；未命中时仍按官方规则提示不可播放。
-  - **零中断容错回退**：私有服务器超时（4.5 秒）或离线时静默回退网易云官方流，不影响正常听歌。
-  - **内置「测试连接」与命中提示**：支持在插件设置页一键测试私有服务器连通性，命中私有无损时可弹出规格 Toast（如 `Navidrome/Subsonic Hi-Res (FLAC 24bit 96kHz)`）。
+- **多后端私有 Hi-Fi 无损解析引擎（`hifi-backend.js`、`hifi-webdav.js`）**：
+  - **Navidrome / OpenSubsonic (`subsonic`)**：标准 Subsonic API v1.16.1（`ping`、`search3`、`stream?format=raw` 原始无损直通），支持 MD5 令牌鉴权、明文密码兼容及 OpenSubsonic `replayGain` 字段透传。
+  - **Jellyfin / Emby (`jellyfin`)**：支持账号密码或 API Key 鉴权，通过 `X-Emby-Token` 请求头安全传递凭据，`/Audio/{id}/stream?static=true` 零转码直通。
+  - **WebDAV (`webdav`)**：直连个人 NAS / Nextcloud / AList / OpenList 曲库，通过 `Authorization` 请求头发送 UTF-8 Basic 鉴权（绝不在 URL 或日志中泄露凭据）；内置受限递归 `PROPFIND` 扫描（最大深度 3、最多 1500 条目、5 秒超时、10 分钟内存索引缓存）、路径与文件名启发式元数据解析、真无损格式匹配（`.flac` / `.wav` / `.alac` / `.aiff` / `.ape` / `.wv` / `.dsf` / `.dff`，关闭「仅无损替换」时可放行 `.mp3` / `.m4a`），以及 `PROPFIND Depth: 0` + `OPTIONS` 连接测试。
+  - **Internet Archive 合法现场无损档案 (`archive`)**：接入官方 `archive.org` `collection:etree` 接口，仅用于检索合法授权公开的 16/24-bit 现场 FLAC 录音（不含商业录音室曲库）；无需自建服务器即可一键体验无损流播放。
+- **严格防误配评分引擎**：综合标题归一化、多歌手交集、专辑匹配、时长容差（±15 秒内）以及版本标签校验（防止原版误匹配到 Live / 伴奏 / Remix / TV Size），并优先挑选 24-bit / 高采样率 Hi-Res 无损文件。
+- **无损保护与变灰曲目自有备份播放**：
+  - **仅用无损格式替换 (`hifiLosslessOnly`)**：默认开启，避免被有损文件替代。
+  - **允许尝试匹配网易云变灰曲目 (`hifiTryUnavailable`)**：配置私有库后，允许点击网易云变灰曲目以播放你私有库中合法收藏的无损文件；未命中时仍按官方规则提示不可播放。
+- **右键曲目菜单与诊断工具**：
+  - **查看无损匹配状态 (`hifi-status`)**：右键歌曲即可弹窗查看该曲目最近一次播放是否命中私有 Hi-Fi 无损（含音频格式徽章），还是使用了网易云官方音频流。
+  - **清除 Hi-Fi 匹配缓存 (`hifi-clear-cache`)**：一键清空匹配缓存、WebDAV 目录索引和播放状态记录，并在宿主支持时调用 `host.cache.invalidate("stream")` 刷新音频流缓存。
+  - 内置 **「测试连接」**（`testConnection`）、可选命中规格 Toast 提示（`hifiShowToast`）及 4.5 秒超时静默回退机制。
 
 ---
 
-## 安装与配置
+## 安装与本地部署
 
-### 1. 安装插件
 要求 **YesPlayMusic 3.2.0 或更新版本**：
+
+### 方式一：通过 YesPlayMusic 客户端安装（推荐）
 1. 打开 YesPlayMusic → **设置 → 插件 → 安装插件**；
-2. 粘贴本仓库地址 `https://github.com/Yukikaze2233/ypm-plugin-netease-hifi`（或下载 Release 压缩包 / 选择本地文件夹导入）；
+2. 粘贴本仓库地址 `https://github.com/Yukikaze2233/ypm-plugin-netease-hifi`（或从 [GitHub Releases](https://github.com/Yukikaze2233/ypm-plugin-netease-hifi/releases) 下载 `ypm-plugin-netease-hifi-v*.zip` 导入）；
 3. 安装后点击客户端左下角头像，将音乐源切换为 **「网易云音乐 · Hi-Fi 混合源」** 并扫码登录你的网易云账号。
 
-### 2. 配置私有 Hi-Fi 无损后端（可选）
-如果你在电脑或 NAS 上运行了 **Navidrome**（推荐）或 **Jellyfin / Emby**：
-1. 进入 **设置 → 插件 → 网易云音乐 · Hi-Fi 混合源 → 设置**；
-2. **私有 Hi-Fi 无损后端**：选择 `Navidrome / OpenSubsonic` 或 `Jellyfin / Emby`；
-3. **私有服务器地址**：填写地址（如本机 Navidrome：`http://127.0.0.1:4533`，Jellyfin：`http://127.0.0.1:8096`）；
-4. 填写对应用户名与密码（Jellyfin / Emby 若留空用户名，可直接将 API Key 填在密码栏）；
-5. 点击 **「测试连接」** 确认成功并保存。
+### 方式二：Windows 一键同步干净运行时文件到本地（开发 / 测试）
+本仓库提供兼容 Windows PowerShell 5.1 的 [scripts/install-local.ps1](scripts/install-local.ps1)，仅复制插件运行时必需文件（`plugin.json`、`*.js`、`icon.jpg`、`LICENSE`、`THIRD_PARTY_NOTICES.md`、`README.md`、`README.zh-CN.md`、`locales/`）至 `%APPDATA%\YesPlayMusic-go\plugins\yukikaze.netease-hifi`，自动排除 `.git`、`test`、`scripts`、`docs`、`.github`：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\install-local.ps1
+```
+
+附加 `-DryRun` 参数可先预览将同步的文件列表而不改动目标目录。
+
+---
+
+## 一键部署本地 Navidrome 私有 Hi-Fi 服务器（Windows）
+
+如果你希望在本机快速搭建私有无损流媒体后端，可直接运行 [scripts/setup-navidrome.ps1](scripts/setup-navidrome.ps1)（严格兼容 Windows PowerShell 5.1）。脚本会自动拉取官方开源 [Navidrome](https://github.com/navidrome/navidrome) 最新 Windows x64 Release、**校验官方 SHA256 哈希**、解压 `navidrome.exe`、生成无损直通友好的 `navidrome.toml`（`TranscodingCacheSize = "0"`），并创建 `start-navidrome.cmd` 与 `stop-navidrome.cmd`：
+
+```powershell
+# 干跑预览配置与 navidrome.toml（不下载、不写入文件）
+powershell -ExecutionPolicy Bypass -File .\scripts\setup-navidrome.ps1 -DryRun
+
+# 默认安装（安装目录 D:\软件\Navidrome，音乐目录 D:\Music，端口 4533）
+powershell -ExecutionPolicy Bypass -File .\scripts\setup-navidrome.ps1
+
+# 自定义目录、端口与可选 curl.exe 代理
+powershell -ExecutionPolicy Bypass -File .\scripts\setup-navidrome.ps1 `
+    -InstallDir 'D:\软件\Navidrome' `
+    -MusicFolder 'D:\Music' `
+    -Port 4533 `
+    -Proxy 'socks5h://127.0.0.1:7890'
+```
+
+### 插件设置页后端配置速查
+
+进入 **设置 → 插件 → 网易云音乐 · Hi-Fi 混合源 → 设置**，按需选择后端并点击 **「测试连接」**：
+
+| 私有 Hi-Fi 后端（`hifiBackend`） | `hifiServer` 示例地址 | 凭据说明（`hifiUsername` / `hifiPassword`） |
+| :--- | :--- | :--- |
+| **Navidrome / OpenSubsonic** (`subsonic`) | `http://127.0.0.1:4533` | 填写 Navidrome / Subsonic 用户名与密码 |
+| **Jellyfin / Emby** (`jellyfin`) | `http://127.0.0.1:8096` | 填账号密码；或留空用户名、在密码栏直接填 API Key |
+| **WebDAV** (`webdav`) | `http://127.0.0.1:5244/dav/Music` | 按服务器要求选填 Basic 鉴权用户名与密码（仅经 `Authorization` 请求头发送） |
+| **Internet Archive 合法现场无损档案** (`archive`) | *（无需填写）* | *（无需填写，仅公开合法授权现场 FLAC 录音）* |
+
+---
+
+## 正版无损曲库构建与 Windows USB DAC 指南
+
+详见中文实战文档 [docs/LEGAL_LOSSLESS_SOURCES.md](docs/LEGAL_LOSSLESS_SOURCES.md)，涵盖：
+- **正版无 DRM 无损 / Hi-Res 购买商店**：OTOTOY、mora、BOOTH（日音 / ACG / 同人）、Qobuz Download Store、Bandcamp、Presto Music（欧美 / 独立 / 原声 / 古典）以及 Exact Audio Copy (EAC) 实体 CD 无损抓轨与标签整理建议。
+- **合法免费无损测试音源**：Internet Archive Live Music Archive（16/24-bit 现场 FLAC）与 2L HiRes 古典基准测试库。
+- **完整部署流程**：将 FLAC 放入 `D:\Music` → 运行 `scripts/setup-navidrome.ps1` → 在 YesPlayMusic 插件中填写 `http://127.0.0.1:4533` 并测试连接。
+- **Windows USB DAC / 小尾巴调校**：日常共享模式推荐设为 `24-bit / 48kHz` 以兼顾经典老游戏（如 *Company of Heroes 2 / 英雄连 2*）兼容性，听歌时使用 WASAPI 独占或官方 ASIO 实现原生采样率直通。
 
 ---
 
 ## 权限说明
 
-在 `plugin.json` 中仅申请最小必要网络权限：
+在 `plugin.json` 中严格遵循最小权限原则（无任何 `*` 通配符）：
 - `music.163.com`、`interfacepc.music.163.com`、`clientlog.music.163.com`：网易云音乐官方接口。
-- `{setting:hifiServer}`：仅访问你在设置中亲自填写的私有音乐服务器地址，不申请通配符 `*`。
+- `archive.org`：可选合法公开现场无损档案后端（Internet Archive Live Music Archive）官方接口。
+- `{setting:hifiServer}`：仅访问你在设置中亲自填写的私有音乐服务器地址。
 
 ---
 
-## 开发与测试
+## 开发、CI 与自动发版
 
-本插件在 Node.js 22+ 环境下可通过内置测试运行器执行单元测试（需启用 ESM VM 模块标志）：
+本插件在 Node.js 22+ 环境下通过内置测试运行器执行单元测试：
 
 ```bash
 node --experimental-vm-modules --test test/*.test.mjs
 ```
+
+- **持续集成（[.github/workflows/ci.yml](.github/workflows/ci.yml)）**：每次 push / PR 在 `ubuntu-latest` + Node 22 上自动校验 `plugin.json` Schema 与安全约束（确保无 `*` 通配符）并执行全量单元测试。
+- **自动发版（[.github/workflows/release.yml](.github/workflows/release.yml)）**：推送 `v*` 标签后自动跑完测试套件，仅打包干净的运行时文件（`plugin.json`、`*.js`、`icon.jpg`、`LICENSE`、`THIRD_PARTY_NOTICES.md`、`README.md`、`README.zh-CN.md`、`locales/*.json`）生成 `ypm-plugin-netease-hifi-${GITHUB_REF_NAME}.zip` 与 `.sha256` 校验文件，并自动创建 GitHub Release（兼容 YesPlayMusic 3.2+ 一键安装与更新）。
 
 ---
 

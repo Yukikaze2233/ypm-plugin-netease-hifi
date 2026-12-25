@@ -1,13 +1,16 @@
-// 私有 Hi-Fi 无损后端匹配器（支持 Navidrome / OpenSubsonic 与 Jellyfin / Emby）。
-// 仅连接用户自行配置并拥有访问权限的私有服务器，不包含任何未授权第三方解析接口。
+// 私有 Hi-Fi 无损后端匹配器（支持 Navidrome / OpenSubsonic、Jellyfin / Emby、WebDAV 与合法 Internet Archive 现场无损档案）。
+// 仅连接用户自行配置并拥有访问权限的私有服务器或合法公开档案，不包含任何未授权第三方解析接口。
 import { t } from "./i18n.js";
+import { clearWebdavCache, resolveFromWebdav, testWebdavConnection } from "./hifi-webdav.js";
 
 const SUBSONIC_API_VERSION = "1.16.1";
 const SUBSONIC_CLIENT = "YesPlayMusic-HiFi";
+const ARCHIVE_API_BASE = "https://archive.org";
 const REQUEST_TIMEOUT_MS = 4500;
 const TEST_TIMEOUT_MS = 8000;
 const META_CACHE_LIMIT = 4000;
 const RESOLVE_CACHE_LIMIT = 1000;
+const STATUS_CACHE_LIMIT = 1000;
 const HIT_TTL_MS = 10 * 60 * 1000;
 const MISS_TTL_MS = 3 * 60 * 1000;
 const TOKEN_TTL_MS = 30 * 60 * 1000;
@@ -31,6 +34,7 @@ const VERSION_TAGS = [
 const trackMetaCache = new Map();
 const resolveCache = new Map();
 const jellyfinTokenCache = new Map();
+const lastStreamSourceMap = new Map();
 
 function getSetting(key, override) {
   if (override && Object.prototype.hasOwnProperty.call(override, key)) {
@@ -78,10 +82,33 @@ export function getRememberedTrackMeta(songId) {
   return hit;
 }
 
+export function recordStreamSource(songId, info) {
+  const id = String(songId ?? "").trim();
+  if (!id || !info?.source) return null;
+  const entry = {
+    source: String(info.source),
+    backend: String(info.backend || ""),
+    label: String(info.label || ""),
+    quality: String(info.quality || ""),
+    type: String(info.type || ""),
+    at: Date.now(),
+  };
+  lruSet(lastStreamSourceMap, id, entry, STATUS_CACHE_LIMIT);
+  return entry;
+}
+
+export function getTrackHiFiStatus(songId) {
+  const id = String(songId ?? "").trim();
+  if (!id) return null;
+  return lastStreamSourceMap.get(id) || null;
+}
+
 export function clearCaches() {
   trackMetaCache.clear();
   resolveCache.clear();
   jellyfinTokenCache.clear();
+  lastStreamSourceMap.clear();
+  clearWebdavCache();
 }
 
 export function normalizeServerUrl(raw) {
@@ -91,6 +118,10 @@ export function normalizeServerUrl(raw) {
   try {
     const u = new URL(withScheme);
     if (!["http:", "https:"].includes(u.protocol) || !u.hostname) return "";
+    // Never retain inline credentials in URLs; auth is sent via headers or Subsonic salted tokens.
+    u.username = "";
+    u.password = "";
+    u.hash = "";
     return u.toString().replace(/\/+$/, "");
   } catch (_) {
     return "";
@@ -119,9 +150,12 @@ export function readBackendConfig(override) {
 }
 
 export function isConfigActive(cfg) {
-  if (!cfg?.server) return false;
+  if (!cfg?.backend || cfg.backend === "off") return false;
+  if (cfg.backend === "archive") return true;
+  if (!cfg.server) return false;
   if (cfg.backend === "subsonic") return Boolean(cfg.username);
   if (cfg.backend === "jellyfin") return Boolean(cfg.password);
+  if (cfg.backend === "webdav") return true;
   return false;
 }
 
@@ -577,14 +611,183 @@ async function resolveFromJellyfin(cfg, target) {
   };
 }
 
-function formatBadge(backendName, candidate, scored) {
+function formatBadgeSpec(candidate) {
   const ext = (candidate.suffix || "LOSSLESS").toUpperCase();
   const spec = [];
   if (candidate.bitDepth) spec.push(`${candidate.bitDepth}bit`);
   if (candidate.samplingRate) spec.push(`${(candidate.samplingRate / 1000).toFixed(candidate.samplingRate % 1000 === 0 ? 0 : 1)}kHz`);
-  const tag = scored.hiRes ? "Hi-Res" : scored.lossless ? "无损" : "";
-  const detail = [ext, ...spec].filter(Boolean).join(" ");
+  return [ext, ...spec].filter(Boolean).join(" ");
+}
+
+export function formatBadge(backendName, candidate, scored) {
+  const tag = scored.hiRes ? "Hi-Res" : scored.lossless ? t("无损") : "";
+  const detail = formatBadgeSpec(candidate);
   return `${backendName} ${tag} (${detail})`.replace(/\s+/g, " ").trim();
+}
+
+// ── Internet Archive Live Music Archive (legal open/public live FLAC recordings only) ──
+
+function escapeArchiveTerm(text) {
+  return String(text || "")
+    .replace(/[+\-!(){}[\]^"~*?:\\/]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function encodeArchivePath(fileName) {
+  return String(fileName || "")
+    .split("/")
+    .filter(Boolean)
+    .map((seg) => encodeURIComponent(seg))
+    .join("/");
+}
+
+function parseArchiveDurationMs(raw) {
+  const s = String(raw ?? "").trim();
+  if (!s) return 0;
+  if (/^\d+(?:\.\d+)?$/.test(s)) return Math.round(Number(s) * 1000);
+  const parts = s.split(":").map((p) => Number(p));
+  if (parts.length >= 2 && parts.length <= 3 && parts.every((n) => Number.isFinite(n) && n >= 0)) {
+    const secs = parts.reduce((acc, n) => acc * 60 + n, 0);
+    return Math.round(secs * 1000);
+  }
+  return 0;
+}
+
+function normalizeArchiveFile(identifier, metaInfo, file, losslessOnly) {
+  const fileName = String(file?.name || "").trim();
+  if (!fileName) return null;
+  const dot = fileName.lastIndexOf(".");
+  if (dot <= 0 || dot === fileName.length - 1) return null;
+  const suffix = fileName.slice(dot + 1).toLowerCase();
+  const codec = String(file.format || "");
+  const lossless = isLosslessFormat(suffix, codec);
+  if (losslessOnly && !lossless) return null;
+  if (!lossless && !["mp3", "m4a", "ogg"].includes(suffix)) return null;
+
+  const baseName = fileName.slice(fileName.lastIndexOf("/") + 1, dot);
+  const cleanedStem = baseName.replace(/^\d{1,3}\s*[-._)]\s+/, "").trim();
+  const title = String(file.title || cleanedStem || baseName).trim();
+  const rawCreators = file.creator ?? metaInfo?.creator ?? [];
+  const artists = (Array.isArray(rawCreators) ? rawCreators : [rawCreators])
+    .map((x) => String(x || "").trim())
+    .filter(Boolean);
+  const album = String(file.album || metaInfo?.title || "").trim();
+  const duration = parseArchiveDurationMs(file.length);
+  const size = Number(file.size) || 0;
+  const bitRateKbps = duration > 0 && size > 0 ? Math.round((size * 8) / duration) : 0;
+  const is24Bit = /24\s*bit/i.test(codec) || /(?:^|[\s[\](_-])24[-/]?(?:48|88\.2|96|192|bit)/i.test(fileName);
+  const srMatch = /(44\.1|48|88\.2|96|176\.4|192)\s*khz/i.exec(`${codec} ${fileName}`);
+  const samplingRate = srMatch ? Math.round(Number(srMatch[1]) * 1000) : 0;
+
+  return {
+    id: `${identifier}/${fileName}`,
+    identifier,
+    fileName,
+    title,
+    artists,
+    album,
+    duration,
+    suffix,
+    codec,
+    bitRateKbps,
+    samplingRate,
+    bitDepth: is24Bit ? 24 : lossless ? 16 : 0,
+    size,
+    isOriginal: file.source === "original",
+  };
+}
+
+async function resolveFromArchive(cfg, target) {
+  const baseTitle = escapeArchiveTerm(stripDecorations(target.name) || target.name);
+  const primaryArtist = escapeArchiveTerm(splitArtists(target.artists)[0] || "");
+  if (!baseTitle) return null;
+
+  const formatClause = cfg.losslessOnly
+    ? 'format:(Flac OR "24bit Flac" OR WAVE OR AIFF)'
+    : 'format:(Flac OR "24bit Flac" OR WAVE OR AIFF OR "VBR MP3")';
+  const terms = ["collection:etree", formatClause];
+  if (primaryArtist) terms.push(`creator:"${primaryArtist}"`);
+  terms.push(`"${baseTitle}"`);
+
+  const q = new URLSearchParams();
+  q.set("q", terms.join(" AND "));
+  q.append("fl[]", "identifier");
+  q.append("fl[]", "title");
+  q.append("fl[]", "creator");
+  q.append("sort[]", "downloads desc");
+  q.set("rows", "5");
+  q.set("page", "1");
+  q.set("output", "json");
+
+  const searchRes = await fetch(`${ARCHIVE_API_BASE}/advancedsearch.php?${q.toString()}`, {
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+  });
+  if (!searchRes.ok) throw new Error(t("Internet Archive 公开档案请求失败（HTTP {status}）", { status: searchRes.status }));
+  const searchData = await searchRes.json();
+  const docs = Array.isArray(searchData?.response?.docs) ? searchData.response.docs : [];
+  if (!docs.length) return null;
+
+  const candidates = [];
+  for (const doc of docs.slice(0, 3)) {
+    const identifier = String(doc?.identifier || "").trim();
+    if (!identifier) continue;
+    const metaRes = await fetch(`${ARCHIVE_API_BASE}/metadata/${encodeURIComponent(identifier)}`, {
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    });
+    if (!metaRes.ok) continue;
+    const meta = await metaRes.json();
+    const files = Array.isArray(meta?.files) ? meta.files : [];
+    const metaInfo = meta?.metadata || doc;
+    // Prefer original lossless recordings first, then lossless derivatives.
+    const sorted = [...files].sort((a, b) => (b?.source === "original" ? 1 : 0) - (a?.source === "original" ? 1 : 0));
+    for (const f of sorted) {
+      const c = normalizeArchiveFile(identifier, metaInfo, f, cfg.losslessOnly);
+      if (c) candidates.push(c);
+    }
+    const interim = pickBestCandidate(target, candidates, { losslessOnly: cfg.losslessOnly });
+    if (interim && interim.scored.baseScore >= 90) break;
+  }
+
+  const picked = pickBestCandidate(target, candidates, { losslessOnly: cfg.losslessOnly });
+  if (!picked) return null;
+
+  const { candidate, scored } = picked;
+  return {
+    stream: {
+      url: `${ARCHIVE_API_BASE}/download/${encodeURIComponent(candidate.identifier)}/${encodeArchivePath(candidate.fileName)}`,
+      type: candidate.suffix || "flac",
+      quality: scored.hiRes ? "hires" : scored.lossless ? "lossless" : "high",
+      bitRate: candidate.bitRateKbps > 0 ? candidate.bitRateKbps * 1000 : 0,
+      size: candidate.size || 0,
+    },
+    label: formatBadge("Internet Archive", candidate, scored),
+  };
+}
+
+async function testArchiveConnection() {
+  const q = new URLSearchParams();
+  q.set("q", "collection:etree AND format:Flac");
+  q.append("fl[]", "identifier");
+  q.set("rows", "1");
+  q.set("output", "json");
+  const res = await fetch(`${ARCHIVE_API_BASE}/advancedsearch.php?${q.toString()}`, {
+    signal: AbortSignal.timeout(TEST_TIMEOUT_MS),
+  });
+  if (!res.ok) throw new Error(t("Internet Archive 公开档案请求失败（HTTP {status}）", { status: res.status }));
+  const data = await res.json();
+  const numFound = Number(data?.response?.numFound);
+  if (!Number.isFinite(numFound)) {
+    throw new Error(t("Internet Archive 公开档案返回了无法识别的响应"));
+  }
+  return t("连接成功：{server}", { server: `Internet Archive Live Music Archive (${numFound})` });
+}
+
+function sanitizeLogError(err) {
+  return String(err?.message || err || "unknown error")
+    .replace(/Basic\s+[A-Za-z0-9+/=]+/gi, "Basic [REDACTED]")
+    .replace(/(?:[?&](?:p|t|s|token|api_key)=)[^&\s]+/gi, (m) => `${m.slice(0, m.indexOf("=") + 1)}[REDACTED]`)
+    .replace(/(https?:\/\/)([^:@/\s]+):([^@/\s]+)@/gi, "$1[REDACTED]@");
 }
 
 // ── Public resolver & testConnection ──
@@ -596,8 +799,11 @@ export async function resolveHiFiStream(songId, fetchTrackMeta) {
   const cacheKey = `${configFingerprint(cfg)}::${songId}`;
   const cached = resolveCache.get(cacheKey);
   if (cached && cached.until > Date.now()) {
-    if (cached.result && cfg.showToast && typeof host?.ui?.toast === "function") {
-      try { host.ui.toast(cached.result.label); } catch (_) { /* ignore */ }
+    if (cached.result) {
+      recordStreamSource(songId, { source: "hifi", backend: cfg.backend, label: cached.result.label });
+      if (cfg.showToast && typeof host?.ui?.toast === "function") {
+        try { host.ui.toast(cached.result.label); } catch (_) { /* ignore */ }
+      }
     }
     return cached.result ? cached.result.stream : null;
   }
@@ -616,18 +822,25 @@ export async function resolveHiFiStream(songId, fetchTrackMeta) {
       ? await resolveFromSubsonic(cfg, meta)
       : cfg.backend === "jellyfin"
         ? await resolveFromJellyfin(cfg, meta)
-        : null;
+        : cfg.backend === "webdav"
+          ? await resolveFromWebdav(cfg, meta)
+          : cfg.backend === "archive"
+            ? await resolveFromArchive(cfg, meta)
+            : null;
     lruSet(resolveCache, cacheKey, {
       result: hit,
       until: Date.now() + (hit ? HIT_TTL_MS : MISS_TTL_MS),
     }, RESOLVE_CACHE_LIMIT);
-    if (hit && cfg.showToast && typeof host?.ui?.toast === "function") {
-      try { host.ui.toast(hit.label); } catch (_) { /* ignore */ }
+    if (hit) {
+      recordStreamSource(songId, { source: "hifi", backend: cfg.backend, label: hit.label });
+      if (cfg.showToast && typeof host?.ui?.toast === "function") {
+        try { host.ui.toast(hit.label); } catch (_) { /* ignore */ }
+      }
     }
     return hit ? hit.stream : null;
   } catch (e) {
-    // 私有服务器离线或超时时不阻断播放，静默回退到网易云官方音频流。
-    console.warn(`[netease-hifi] private backend fallback for ${songId}: ${e?.message || e}`);
+    // 私有服务器或公开档案离线/超时时不阻断播放，静默回退到网易云官方音频流。
+    console.warn(`[netease-hifi] backend fallback for ${songId}: ${sanitizeLogError(e)}`);
     return null;
   }
 }
@@ -636,6 +849,9 @@ export async function testHiFiConnection(settings = {}) {
   const cfg = readBackendConfig(settings);
   if (!cfg.backend || cfg.backend === "off") {
     return t("私有无损后端当前为关闭状态，将仅使用网易云官方音频流");
+  }
+  if (cfg.backend === "archive") {
+    return testArchiveConnection();
   }
   if (!cfg.server) {
     throw Object.assign(new Error(t("请先填写有效的私有服务器地址（例如 http://127.0.0.1:4533）")), { code: "setup" });
@@ -664,6 +880,9 @@ export async function testHiFiConnection(settings = {}) {
     const info = await res.json();
     const serverInfo = [info?.ProductName || "Jellyfin/Emby", info?.ServerName, info?.Version].filter(Boolean).join(" ");
     return t("连接成功：{server}", { server: serverInfo });
+  }
+  if (cfg.backend === "webdav") {
+    return testWebdavConnection(cfg);
   }
   throw Object.assign(new Error(t("不支持的私有后端类型")), { code: "setup" });
 }

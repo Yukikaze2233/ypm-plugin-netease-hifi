@@ -1,7 +1,14 @@
 import { api, dropLikedCover, fail, id, hasSession, report, requireAccount, resetSession, verify } from "./client.js";
 import * as model from "./models.js";
 import { t } from "./i18n.js";
-import { resolveHiFiStream, testHiFiConnection } from "./hifi-backend.js";
+import {
+  clearCaches,
+  getTrackHiFiStatus,
+  isHiFiConfigured,
+  recordStreamSource,
+  resolveHiFiStream,
+  testHiFiConnection,
+} from "./hifi-backend.js";
 
 const PLUGIN_SOURCES = new Set(["netease", "yukikaze.netease-hifi"]);
 
@@ -1008,7 +1015,9 @@ export async function stream({ id: value, quality = "high" }) {
     // 无完整音频时只向下尝试；登录失效、网络和验证错误由 api 原样报告。
     if (!s?.url || (s.freeTrialInfo && s.freeTrialInfo !== "null")) continue;
     if (!/^https?:\/\//i.test(s.url)) fail("unavailable", "网易云未返回有效的音频地址");
-    return { url: s.url.replace(/^http:\/\//i, "https://"), type: s.type || "mp3", quality: s.level || level, bitRate: s.br || 0, size: s.size || 0 };
+    const official = { url: s.url.replace(/^http:\/\//i, "https://"), type: s.type || "mp3", quality: s.level || level, bitRate: s.br || 0, size: s.size || 0 };
+    recordStreamSource(songId, { source: "netease", quality: official.quality, type: official.type });
+    return official;
   }
   fail("unavailable", hasSession() ? "此歌曲需要会员、单独购买，或当前地区无版权；不会以试听片段代替完整歌曲" : "此歌曲需要登录或相应会员权限，请先扫码登录网易云音乐");
 }
@@ -1156,20 +1165,55 @@ const songPageURL = (songId) => `https://music.163.com/song?id=${id(songId)}`;
 const canCopySongLink = (track) =>
   (!track?.source || PLUGIN_SOURCES.has(track.source)) && /^0*[1-9]\d*$/.test(String(track?.id ?? ""));
 
+function showToast(message) {
+  if (typeof host !== "undefined" && typeof host?.ui?.toast === "function") {
+    try { host.ui.toast(message); } catch (_) { /* ignore */ }
+  }
+}
+
 export function trackMenu({ track } = {}) {
   const items = [
     { id: "heartbeat", title: t("从这里开始心动模式") },
     { id: "open-netease", title: t("在网易云音乐网页打开") },
   ];
   if (canCopySongLink(track)) items.push({ id: "copy-song-link", title: t("复制歌曲链接") });
+  items.push({ id: "hifi-status", title: t("查看无损匹配状态") });
+  items.push({ id: "hifi-clear-cache", title: t("清除 Hi-Fi 匹配缓存") });
   return items;
 }
 
-export function menuAction({ id: action, track }) {
+export function menuAction({ id: action, track } = {}) {
   if (action === "heartbeat") return { station: { id: HEARTBEAT, seed: id(track?.id) } };
   if (action === "copy-song-link") {
     if (!canCopySongLink(track)) fail("unavailable", "无效的网易云资源编号");
     return { copy: songPageURL(track.id) };
+  }
+  if (action === "hifi-status") {
+    const songId = String(track?.id ?? "").trim();
+    const status = songId ? getTrackHiFiStatus(songId) : null;
+    let message;
+    if (status?.source === "hifi") {
+      message = t("上次命中 Hi-Fi 无损：{label}", { label: status.label });
+    } else if (status?.source === "netease") {
+      const detail = [String(status.type || "").toUpperCase(), status.quality].filter(Boolean).join(" ");
+      message = detail
+        ? t("上次使用网易云官方流（{detail}）", { detail })
+        : t("上次使用网易云官方流");
+    } else if (isHiFiConfigured()) {
+      message = t("尚未播放此曲，播放时将优先匹配 Hi-Fi 无损后端");
+    } else {
+      message = t("Hi-Fi 无损后端未开启，当前仅使用网易云官方流");
+    }
+    showToast(message);
+    return {};
+  }
+  if (action === "hifi-clear-cache") {
+    clearCaches();
+    if (typeof host !== "undefined" && typeof host?.cache?.invalidate === "function") {
+      try { host.cache.invalidate("stream"); } catch (_) { /* ignore */ }
+    }
+    showToast(t("已清除 Hi-Fi 匹配与音频流缓存"));
+    return {};
   }
   if (action !== "open-netease") fail("unsupported", "未知菜单操作");
   host.openURL(songPageURL(track.id));

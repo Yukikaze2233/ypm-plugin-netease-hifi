@@ -5,7 +5,7 @@
   "author": "Yukikaze2233",
   "repository": "https://github.com/Yukikaze2233/ypm-plugin-netease-hifi",
   "minAppVersion": "3.2.0",
-  "description": "网易云曲库、歌单、歌词与扫码登录，支持优先匹配个人私有 Hi-Fi 无损服务器（Navidrome/Subsonic/Jellyfin/Emby）并在未命中时自动回退网易云官方音频流。不提供破解或盗链。",
+  "description": "网易云曲库、歌单、歌词与扫码登录，支持优先匹配个人私有 Hi-Fi 无损服务器（Navidrome/Subsonic/Jellyfin/Emby/WebDAV）或合法公开现场无损档案，并在未命中时自动回退网易云官方音频流。不提供破解或盗链。",
   "main": "index.js",
   "icon": "icon.jpg",
   "playback": "stream",
@@ -14,6 +14,7 @@
       "clientlog.music.163.com",
       "interfacepc.music.163.com",
       "music.163.com",
+      "archive.org",
       "{setting:hifiServer}"
     ]
   },
@@ -86,7 +87,7 @@
       "label": "私有 Hi-Fi 无损后端",
       "type": "select",
       "default": "",
-      "help": "开启后，播放网易云歌单时会优先从你自建的私有音乐服务器匹配原盘无损流；未命中或服务器离线时自动回退网易云官方流",
+      "help": "开启后，播放网易云歌单时会优先从你自建的私有音乐服务器（Navidrome / Subsonic / Jellyfin / Emby / WebDAV）或合法公开现场无损档案匹配无损流；未命中或离线时自动回退网易云官方流",
       "options": [
         {
           "value": "",
@@ -99,6 +100,14 @@
         {
           "value": "jellyfin",
           "label": "Jellyfin / Emby"
+        },
+        {
+          "value": "webdav",
+          "label": "WebDAV（NAS / Nextcloud / AList / OpenList）"
+        },
+        {
+          "value": "archive",
+          "label": "Internet Archive 合法现场无损档案（仅公开现场录音）"
         }
       ]
     },
@@ -107,21 +116,21 @@
       "label": "私有服务器地址",
       "type": "text",
       "default": "",
-      "help": "例如本机 Navidrome：http://127.0.0.1:4533 或 Jellyfin：http://127.0.0.1:8096"
+      "help": "例如本机 Navidrome：http://127.0.0.1:4533、Jellyfin：http://127.0.0.1:8096 或 WebDAV：http://127.0.0.1:5244/dav/Music（Internet Archive 模式无需填写）"
     },
     {
       "key": "hifiUsername",
       "label": "私有服务器用户名",
       "type": "text",
       "default": "",
-      "help": "Subsonic/Navidrome 必填；Jellyfin/Emby 若留空则下方密码栏直接作为 API Key 使用"
+      "help": "Subsonic/Navidrome 必填；Jellyfin/Emby 留空则用下方密码栏作 API Key；WebDAV 按服务器要求选填"
     },
     {
       "key": "hifiPassword",
       "label": "私有服务器密码 / API Key",
       "type": "password",
       "default": "",
-      "help": "填对应服务器密码；Jellyfin/Emby 留空用户名时可直接填 API Key"
+      "help": "填对应服务器密码；Jellyfin/Emby 留空用户名时可直接填 API Key；WebDAV 使用 Basic 鉴权"
     },
     {
       "key": "hifiPlainPassword",
