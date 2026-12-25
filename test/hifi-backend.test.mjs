@@ -1013,3 +1013,83 @@ test("GD 模式下网易云仅试听或变灰时只匹配已配置的自有曲�
   await assert.rejects(r.plugin.stream(track),{code:"unavailable"});
   assert.equal(gdCalls(r).length,0);
 });
+
+test("音质策略切换复用 GD 候选，每次重新比较官方实际返回的档位", async () => {
+  const r = await gdRuntime();
+  r.env.gd = { ...gdFlac, br: 740 };
+  r.env.official = { ...official, type: "flac", url: "https://m8.music.126.net/high.flac", level: "hires", br: 2000000 };
+  const play = () => r.plugin.stream({ id: "723" });
+  assert.equal((await play()).quality,"lossless");
+  assert.match(r.toasts.at(-1),/FLAC\s+<.*Hi-Res.*→\s+GD$/);
+  r.env.settings.gdStrategy = "best";
+  assert.equal((await play()).url,r.env.official.url);
+  assert.equal(r.hifi.getTrackHiFiStatus("723").source,"netease");
+  r.plugin.menuAction({ id:"hifi-status",track:{id:"723"} });
+  assert.match(r.toasts.at(-1),/→\s+网易云音乐$/);
+  r.env.official.level = "lossless";
+  assert.match((await play()).url,/mock\.flac/);
+  assert.match(r.toasts.at(-1),/FLAC\s+=/);
+  assert.equal(gdCalls(r).length,1);
+  r.env.settings.gdStrategy="official";
+  assert.equal((await play()).url,r.env.official.url);
+  await r.plugin.stream({id:"725"});
+  assert.equal(gdCalls(r).length,1);
+});
+
+test("自动选择比较有损码率、无损格式和未知规格，不把请求档位当实测结果", async () => {
+  const r = await gdRuntime({gdStrategy:"best", hifiLosslessOnly:"", quality:"hires"});
+  r.env.gd = {url:"https://m7.music.126.net/alt.mp3",br:192};
+  assert.equal((await r.plugin.stream({id:"1"})).url,official.url);
+  assert.match(r.toasts.at(-1),/192 kbps.*<.*320 kbps/);
+  r.env.official={...official,br:128000};
+  assert.match((await r.plugin.stream({id:"1"})).url,/alt\.mp3/);
+  r.env.official={...official,type:"flac",level:"lossless"};
+  assert.equal((await r.plugin.stream({id:"1"})).url,official.url);
+  r.env.gd={...gdFlac,br:999};
+  assert.equal((await r.plugin.stream({id:"2"})).quality,"hires");
+  r.env.official={...official,type:"flac",level:""};
+  await r.plugin.stream({id:"2"});
+  assert.match(r.toasts.at(-1),/无法比较/);
+  r.env.official=official;
+  await r.plugin.stream({id:"2"});
+  assert.match(r.toasts.at(-1),/Hi-Res.*>.*MP3/);
+});
+
+test("国际曲库独立开关、地区、翻页与歌曲链接，只保留目录字段", async () => {
+  const r=await runtime({intlSearch:"true"});
+  r.env.reply=url=>{
+    const u=new URL(url);
+    if (u.hostname==="itunes.apple.com") {
+      const region=u.searchParams.get("country");
+      return {results:[{trackName:"External "+region,artistName:"Artist",collectionName:"Album",trackTimeMillis:172000,trackId:1234,previewUrl:"https://untrusted.invalid/audio"}]};
+    }
+    if(u.hostname==="api.deezer.com") return {data:[{id:"5678",title:"Track",artist:{name:"Band"},album:{title:"Records"},duration:201,preview:"https://untrusted.invalid/audio"}]};
+    return {code:200,result:{songs:[],songCount:0}};
+  };
+  const hits=await r.plugin.search({query:"Title + Artist"});
+  assert.equal(gdCalls(r).length,0);
+  assert.deepEqual(json(hits.tracks).map(x=>x.url),["https://music.apple.com/us/song/1234","https://music.apple.com/jp/song/1234","https://www.deezer.com/track/5678"]);
+  assert.equal(hits.tracks[2].duration,201000);
+  assert.doesNotMatch(JSON.stringify(hits),/untrusted|preview/);
+  const hk=await r.plugin.search({query:"hk: Title + Artist",offset:30});
+  assert.equal(hk.tracks[0].url,"https://music.apple.com/hk/song/1234");
+  const last=r.requests.at(-1);
+  assert.equal(new URL(last.url).searchParams.get("offset"),"30");
+  assert.equal(new URL(last.url).searchParams.get("term"),"Title + Artist");
+  assert.equal(last.init.credentials,"omit");
+  assert.equal(last.init.headers,undefined);
+});
+
+test("仅提供原站搜索的平台使用固定域名，用户操作前不发出请求",async()=>{
+  const r=await runtime({gdSearch:"true",intlSearch:"true"});
+  for (const [key,host] of Object.entries({qq:"y.qq.com",kuwo:"www.kuwo.cn",spotify:"open.spotify.com",yt:"music.youtube.com",tidal:"tidal.com",qobuz:"www.qobuz.com"})){
+    const {tracks}=await r.plugin.search({query:key+": Test & Test#1"});
+    assert.equal(tracks.length,1);
+    assert.equal(new URL(tracks[0].url).hostname,host);
+    assert.match(tracks[0].url,/Test%20%26%20Test%231/);
+    assert.equal(tracks[0].unavailable,true);
+    assert.equal(r.plugin.menuAction({id:"copy-catalog",track:tracks[0]}).copy,tracks[0].url);
+  }
+  assert.equal(r.requests.length,0);
+  assert.equal(r.opened.length,0);
+});

@@ -139,7 +139,7 @@ export async function search({ query = "", kind = "tracks", offset = 0 }) {
   const start = offsetOf(offset);
   const parsed = parseCatalogQuery(query.trim());
   if (parsed.source && (kind !== "tracks" || !parsed.query)) return { [kind]: [], more: false };
-  if (kind === "tracks" && (parsed.source || host.setting?.("gdSearch") === "true")) {
+  if (kind === "tracks" && (parsed.source || host.setting?.("gdSearch") === "true" || host.setting?.("intlSearch") === "true")) {
     return catalogSearch(parsed.query, parsed.source, start, pos => neteaseSearch(parsed.query, kind, pos));
   }
   return neteaseSearch(query.trim(), kind, start);
@@ -1033,7 +1033,7 @@ export async function stream({ id: value, quality = "high" }) {
     const official = { url: s.url.replace(/^http:\/\//i, "https://"), type: s.type || "mp3", quality: s.level || level, bitRate: s.br || 0, size: s.size || 0 };
     // Check full-track availability before even consulting a cached GD match.
     if (cfg.backend === "gdstudio") {
-      const alternate = await resolveHiFiStream(songId, null, cfg);
+      const alternate = await resolveHiFiStream(songId, null, cfg, { raw: s, stream: official });
       if (alternate) return alternate;
     }
     recordStreamSource(songId, { source: "netease", quality: official.quality, type: official.type });

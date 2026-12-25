@@ -47,7 +47,7 @@ export async function searchGdCatalog(source, name, page) {
   return rows;
 }
 
-function parseStream(data, losslessOnly) {
+function parseStream(data) {
   if (!data || typeof data.url !== "string" || !/^https?:\/\//i.test(data.url) || /[\s\\]/.test(data.url)) return null;
   const url = new URL(data.url);
   // Only accept NetEase's own music hosts. Never send the signed URL to logs.
@@ -57,19 +57,19 @@ function parseStream(data, losslessOnly) {
   const tier = br === 740 || br === 999;
   const type = ext || (tier ? "flac" : [128, 192, 320].includes(br) ? "mp3" : "");
   const lossless = type === "flac" || type === "wav";
-  if (!lossless && (losslessOnly || !["mp3", "m4a", "aac"].includes(type))) return null;
+  if (!lossless && !["mp3", "m4a", "aac"].includes(type)) return null;
   const bytes = Math.round(Number(data.size) * 1024);
   // 740 and 999 denote quality tiers, not measured bit rates.
-  const bitRate = !tier && br > 0 && br < 50000 ? Math.round(br * 1000) : 0;
+  const bitRate = !tier && br > 0 && br <= 50000000 ? Math.round(br < 50000 ? br * 1000 : br) : 0;
   return {
     stream: {
       url: data.url.replace(/^http:\/\//i, "https://"),
       type,
-      quality: lossless ? (br === 999 ? "hires" : "lossless") : br <= 128 ? "standard" : "high",
+      quality: lossless ? (br === 999 ? "hires" : "lossless") : bitRate && bitRate <= 128000 ? "standard" : "high",
       bitRate,
       size: Number.isSafeInteger(bytes) && bytes > 0 ? bytes : 0,
     },
-    label: `GD Studio · NetEase · ${type.toUpperCase()}${bitRate ? " " + br + " kbps" : ""}`,
+    tier: lossless && tier ? (br === 999 ? "hires" : "lossless") : "",
   };
 }
 
@@ -83,5 +83,36 @@ export async function resolveFromGdStudio(songId, cfg, timeout) {
       .finally(() => pending.delete(key));
     pending.set(key, promise);
   }
-  return parseStream(await promise, cfg.losslessOnly);
+  return parseStream(await promise);
+}
+
+// Compare only returned metadata. Requested settings are not evidence of a higher tier.
+function describe(type, level, rate) {
+  const format = String(type || "").toLowerCase();
+  const lossless = ["flac", "wav", "alac", "ape", "aiff"].includes(format);
+  const lossy = ["mp3", "aac", "ogg", "opus"].includes(format);
+  const kbps = Number(rate) > 0 ? Math.round(Number(rate) / 1000) : 0;
+  const tier = lossless && ["hires", "lossless"].includes(level) ? level : "";
+  const label = [format.toUpperCase() || "?", tier === "hires" ? "Hi-Res" : "", kbps ? kbps + " kbps" : ""].filter(Boolean).join(" ");
+  return { format, lossless, lossy, kbps, tier, label };
+}
+
+function compare(gd, net) {
+  if (gd.lossless && net.lossy) return ">";
+  if (gd.lossy && net.lossless) return "<";
+  if (gd.tier && net.tier) return gd.tier === net.tier ? "=" : gd.tier === "hires" ? ">" : "<";
+  if (gd.lossy && gd.format === net.format && gd.kbps && net.kbps) {
+    return gd.kbps === net.kbps ? "=" : gd.kbps > net.kbps ? ">" : "<";
+  }
+  return t("无法比较");
+}
+
+export function chooseGdStream(hit, official, cfg) {
+  const gd = describe(hit.stream.type, hit.tier, hit.stream.bitRate);
+  const net = describe(official.type, official.level, official.br);
+  const comparison = compare(gd, net);
+  const useGd = (!cfg.losslessOnly || gd.lossless) && (cfg.strategy !== "best" || comparison !== "<");
+  const name = t("网易云音乐");
+  const label = `GD Studio ${gd.label}  ${comparison}  ${name} ${net.label}  →  ${useGd ? "GD" : name}`;
+  return { useGd, label };
 }

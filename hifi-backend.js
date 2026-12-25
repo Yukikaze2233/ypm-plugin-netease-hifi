@@ -1,6 +1,6 @@
 // Optional audio sources for NetEase playlists.
 import { t } from "./i18n.js";
-import { resolveFromGdStudio, testGdStudioConnection } from "./hifi-gdstudio.js";
+import { chooseGdStream, resolveFromGdStudio, testGdStudioConnection } from "./hifi-gdstudio.js";
 import { clearWebdavCache, resolveFromWebdav, testWebdavConnection } from "./hifi-webdav.js";
 
 const SUBSONIC_API_VERSION = "1.16.1";
@@ -134,14 +134,16 @@ export function readBackendConfig(override) {
   const losslessOnly = getSetting("hifiLosslessOnly", override) === "true";
   const showToast = getSetting("hifiShowToast", override) === "true";
   if (backend === "gdstudio") {
+    const mode = getSetting("gdStrategy", override);
+    const strategy = ["best", "official"].includes(mode) ? mode : "gd";
     const quality = getSetting("gdQuality", override);
     const gdQuality = ["128", "192", "320", "740", "999"].includes(quality) ? quality : "999";
     const selected = getSetting("gdLibrary", override);
     const library = ["subsonic", "jellyfin", "webdav"].includes(selected)
       ? readBackendConfig({ ...override, hifiBackend: selected })
       : null;
-    const tryUnavailable = isConfigActive(library) && library.tryUnavailable;
-    return { backend, gdQuality, losslessOnly, showToast, library, tryUnavailable };
+    const tryUnavailable = strategy !== "official" && isConfigActive(library) && library.tryUnavailable;
+    return { backend, gdQuality, losslessOnly, showToast, library, tryUnavailable, strategy };
   }
   const server = normalizeServerUrl(getSetting("hifiServer", override));
   const username = getSetting("hifiUsername", override);
@@ -822,12 +824,13 @@ async function matchByMetadata(cfg, songId, fetchTrackMeta) {
   }
 }
 
-export async function resolveHiFiStream(songId, fetchTrackMeta, cfg = readBackendConfig()) {
+export async function resolveHiFiStream(songId, fetchTrackMeta, cfg = readBackendConfig(), official = null) {
   if (!isConfigActive(cfg)) return null;
 
+  const gd = cfg.backend === "gdstudio";
+  if (gd && (!official || cfg.strategy === "official")) return null;
   const cacheKey = `${configFingerprint(cfg)}::${songId}`;
   const cached = resolveCache.get(cacheKey);
-  const gd = cfg.backend === "gdstudio";
   try {
     let hit = cached?.result;
     if (!cached || cached.until <= Date.now()) {
@@ -841,15 +844,20 @@ export async function resolveHiFiStream(songId, fetchTrackMeta, cfg = readBacken
       lruSet(resolveCache, cacheKey, { result: hit, until }, RESOLVE_CACHE_LIMIT);
     }
     if (hit) {
+      // Cache the GD candidate only. Re-evaluate the official response and user choice on every play.
+      const choice = gd ? chooseGdStream(hit, official.raw, cfg) : null;
+      const selected = choice && !choice.useGd ? official.stream : hit.stream;
+      const label = choice?.label || hit.label;
       recordStreamSource(songId, {
-        source: "hifi", backend: cfg.backend, label: hit.label,
-        quality: hit.stream.quality, type: hit.stream.type,
+        source: choice && !choice.useGd ? "netease" : "hifi", backend: cfg.backend, label,
+        quality: selected.quality, type: selected.type,
       });
       if (cfg.showToast && typeof host?.ui?.toast === "function") {
-        try { host.ui.toast(hit.label); } catch (_) { /* ignore */ }
+        try { host.ui.toast(label); } catch (_) { /* ignore */ }
       }
+      return selected;
     }
-    return hit ? hit.stream : null;
+    return null;
   } catch (e) {
     if (gd) console.warn("[netease-hifi] GD Studio unavailable, using NetEase");
     else console.warn(`[netease-hifi] backend fallback for ${songId}: ${sanitizeLogError(e)}`);

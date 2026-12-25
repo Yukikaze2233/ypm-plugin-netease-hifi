@@ -12,6 +12,10 @@ An open-source hybrid music source plugin for **YesPlayMusic 3.2+**. It preserve
 
 The default request targets 24-bit audio. Other options include 16-bit and 320, 192 or 128 kbps. Turn off **Lossless formats only** to accept lossy formats. Actual quality depends on the response.
 
+Under **GD and NetEase quality selection**, choose **Prefer GD** (default), **Prefer higher quality**, or **NetEase only**. Auto mode compares returned formats, lossless tiers and bit rates within the same lossy codec. GD wins ties and inconclusive comparisons. The lossless-only filter still applies. NetEase-only mode skips GD playback and personal-library matching while retaining optional catalog search.
+
+The playback toast and track status show both reported specifications when available. The arrow points to the chosen source. This compares metadata only. Neither a requested tier nor a lossless file’s compressed bit rate measures mastering or perceived sound quality.
+
 After NetEase confirms full playback, the plugin requests the same track ID from GD's `netease` source. It sends the ID and requested tier without your playlist, cookies, account or private server credentials. If the lookup fails, times out, hits a rate limit or returns an unsuitable format, the plugin uses the official URL already obtained. GD leaves unavailable and preview-only tracks restricted. Matches expire after 60 seconds and misses after 15 seconds.
 
 Provided by [GD音乐台(music.gdstudio.xyz)](https://music.gdstudio.xyz/). Follow the [API terms](https://music-api.gdstudio.xyz/api.php). Use only authorized content for personal study. No downloading, redistribution or commercial use.
@@ -21,6 +25,8 @@ Provided by [GD音乐台(music.gdstudio.xyz)](https://music.gdstudio.xyz/). Foll
 Enable **Cross-platform song search** to send submitted song queries to GD Studio. Up to four JOOX and four Bilibili listings appear after the first five NetEase tracks, even if NetEase has no matches. Right-click a listing to open the original site or copy its link. Listening is subject to the source platform's permissions.
 
 Use `joox: Beethoven`, `bili: Beethoven` or `netease: Beethoven` to search just one catalog, even when mixed search is off. External metadata stays in memory for five minutes. Regular suggestions, albums, artists and playlists still come from NetEase. NetEase results remain available if GD rate-limits searches.
+
+**International catalog search** also sends submitted song queries to Apple Music US, Apple Music Japan and Deezer. Use `apple:`, `jp:`, `hk:` or `deezer:` followed by a query for individual catalogs. The prefixes `qq:`, `kuwo:`, `spotify:`, `yt:`, `tidal:` and `qobuz:` create links to the provider's search page. Right-click to open the page. External catalog entries are for discovery only.
 
 If you own a separate copy, choose **Personal library in GD mode** and configure your Subsonic, Jellyfin or WebDAV server. With the unavailable-track option enabled, the plugin can match your files when NetEase returns only a preview or no stream. This library is optional and disabled by default. These restricted tracks generate no GD playback requests.
 
@@ -115,6 +121,7 @@ Declared in `plugin.json` using least privilege (zero `*` wildcards):
 - `music.163.com`, `interfacepc.music.163.com`, `clientlog.music.163.com`: Official NetEase Cloud Music endpoints.
 - `archive.org`: Official Internet Archive API for the optional legal Live Music Archive (`archive`) backend.
 - `music-api.gdstudio.xyz` handles GD Studio connection tests and stream lookups.
+- `itunes.apple.com` and `api.deezer.com` provide catalog metadata. The plugin discards audio preview links.
 - `{setting:hifiServer}`: Only the self-hosted server address configured by the user.
 
 ---
