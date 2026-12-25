@@ -6,7 +6,7 @@ const requests = [];
 const pending = new Map();
 let blockedUntil = 0;
 
-// The search probe and playback share the API budget, even after a cache clear.
+// Search, the connection probe and playback share one API budget.
 async function request(params, timeout) {
   const now = Date.now();
   while (requests.length && requests[0] <= now - 60000) requests.shift();
@@ -38,6 +38,13 @@ export async function testGdStudioConnection(timeout) {
   const rows = await request({ types: "search", name: "YPMConnectivityProbe", count: "1", pages: "1" }, timeout);
   if (!Array.isArray(rows)) throw new Error(t("GD 音乐台返回了无法识别的响应"));
   return t("连接成功：{server}", { server: "GD Studio (music.gdstudio.xyz) · NetEase" });
+}
+
+export async function searchGdCatalog(source, name, page) {
+  if (!["joox", "bilibili"].includes(source)) return [];
+  const rows = await request({ types: "search", source, name, count: "30", pages: String(page) }, 3500);
+  if (!Array.isArray(rows)) throw new Error(t("GD 音乐台返回了无法识别的响应"));
+  return rows;
 }
 
 function parseStream(data, losslessOnly) {

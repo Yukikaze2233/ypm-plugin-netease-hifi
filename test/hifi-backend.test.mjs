@@ -16,6 +16,7 @@ async function runtime(initialSettings = {}) {
   const store = new Map();
   const requests = [];
   const toasts = [];
+  const opened = [];
   const invalidatedCaches = [];
   const warnings = [];
   let payload = null;
@@ -54,6 +55,7 @@ async function runtime(initialSettings = {}) {
       },
       signInPrompt: () => {},
       ui: { toast: (msg) => toasts.push(msg) },
+      openURL: url => opened.push(url),
       cache: { invalidate: (scope) => invalidatedCaches.push(scope) },
     },
     fetch: async (url, init = {}) => {
@@ -103,6 +105,7 @@ async function runtime(initialSettings = {}) {
     store,
     requests,
     toasts,
+    opened,
     invalidatedCaches,
     warnings,
     plugin: main.namespace,
@@ -908,4 +911,105 @@ test("GD 的有损档位与仅无损冲突时直接使用网易云，关闭限�
     assert.equal(s.bitRate, Number(tier) * 1000);
     assert.equal(new URL(gdCalls(r)[0].url).searchParams.get("br"), tier);
   }
+});
+
+const jooxRow = { id: "fixture+A==", name: "Outside", artist: ["Band"], album: "Test", source: "joox" };
+const biliRow = { id: "BV1234567890", name: "Concert", artist: ["Channel"], source: "bilibili" };
+
+test("跨库搜索合并目录、去重，下一页偏移量与总数不受外部结果干扰", async () => {
+  const r = await runtime({ gdSearch: "true" });
+  r.env.reply = (url, init, payload) => {
+    if (url.startsWith(gdApi)) {
+      const q = new URL(url).searchParams;
+      assert.equal(q.get("name"), "测试 & Test");
+      assert.equal(q.get("types"), "search");
+      assert.equal(init.headers, undefined);
+      if (q.get("source") === "joox") return [jooxRow, jooxRow, { ...jooxRow, id: "xyz", name: "Song 0" }];
+      return [biliRow, { ...biliRow, id: "../bad" }];
+    }
+    const songs = Array.from({length: 50}, (_,i) => ({id: payload.offset+i+1, name: "Song " + (payload.offset+i), ar:[{name:"Band"}]}));
+    return { code: 200, result: { songs, songCount: 100 } };
+  };
+  const query = "测试 & Test";
+  const first = await r.plugin.search({ query });
+  assert.equal(first.tracks.length, 52);
+  assert.equal(first.total, 102);
+  assert.equal(first.tracks[5].id, "gd:joox:fixture+A==");
+  assert.ok(first.tracks[5].unavailable && first.tracks[6].unavailable);
+  assert.match(first.tracks[6].name, /Bilibili/);
+  const second = await r.plugin.search({ query, offset: first.tracks.length });
+  assert.equal(second.tracks[0].id, "51");
+  assert.equal(second.total, 102);
+  assert.equal(second.more, false);
+  await r.plugin.search({ query });
+  assert.equal(gdCalls(r).length, 2);
+});
+
+test("目录支持单独搜索，外站菜单只打开校验后的原平台链接，不调用网易云播放或上报", async () => {
+  const r = await runtime();
+  r.env.reply = url => new URL(url).searchParams.get("source") === "joox" ? [jooxRow] : [biliRow];
+  const results = await r.plugin.search({ query: "JOOX: test" });
+  const track = results.tracks[0];
+  assert.equal(track.url, "https://www.joox.com/hk/single/fixture%2BA%3D%3D");
+  assert.equal(r.plugin.menuAction({ id: "copy-catalog", track }).copy, track.url);
+  const bili = (await r.plugin.search({ query: "bili：test" })).tracks[0];
+  assert.deepEqual(json(r.plugin.trackMenu({track:bili})).map(i=>i.id), ["open-catalog", "copy-catalog"]);
+  r.plugin.menuAction({ id:"open-catalog", track:{ ...bili, url:"https://invalid.example" } });
+  assert.deepEqual(r.opened, ["https://www.bilibili.com/video/BV1234567890"]);
+  assert.throws(()=>r.plugin.menuAction({id:"open-catalog",track:{id:"gd:bilibili:../../"}}));
+  await assert.rejects(r.plugin.stream(track), /原平台/);
+  await r.plugin.nowPlaying({track});
+  await r.plugin.playEnded({track,played:900000});
+  assert.equal((await r.plugin.lyrics(track)).lrc, "");
+  assert.equal((await r.plugin.comments(track)).total, 0);
+  await r.plugin.suggest({query:"joox: Test"});
+  await r.plugin.search({query:"joox: Test",kind:"albums"});
+  assert.equal(r.requests.length, 2);
+  assert.equal(gdCalls(r).length, 2);
+});
+
+test("普通搜索默认只查网易云，显式指定网易云也不广播查询，外部故障保留网易云结果", async () => {
+  const r = await runtime();
+  r.env.reply = url => url.startsWith(gdApi) ? { __status: 503 } : { code: 200, result: { songs: [{id:9,name:"OK"}], songCount:1 } };
+  await r.plugin.search({query:"local"});
+  r.env.settings.gdSearch = "true";
+  await r.plugin.search({query:"netease: local"});
+  assert.equal(gdCalls(r).length,0);
+  assert.equal(r.requests[1].payload.s,"local");
+  assert.equal((await r.plugin.search({query:"mixed"})).tracks[0].id,"9");
+  assert.equal(gdCalls(r).length,2);
+});
+
+test("网易云搜索失败或无结果时，独立显示外部目录，部分失败不丢失另一平台", async () => {
+  const r = await runtime({gdSearch:"true"});
+  r.env.reply = (url,init,payload) => {
+    if (url.startsWith(gdApi)) return new URL(url).searchParams.get("source") === "joox" ? [jooxRow] : new Error("offline");
+    return payload.s === "down" ? new Error("offline") : {code:200,result:{songs:[],songCount:0}};
+  };
+  for (const query of ["down","empty"]) {
+    const result = await r.plugin.search({query});
+    assert.equal(result.tracks.length,1);
+    assert.equal(result.tracks[0].url,"https://www.joox.com/hk/single/fixture%2BA%3D%3D");
+  }
+});
+
+test("GD 模式下网易云仅试听或变灰时只匹配已配置的自有曲库，不向 GD 请求受限曲目", async () => {
+  const r = await runtime({
+    hifiBackend:"gdstudio", gdLibrary:"subsonic", hifiServer:"https://nas.example", hifiUsername:"example",
+  });
+  r.env.reply = url => {
+    if (url.endsWith("/eapi/song/enhance/player/url/v1")) return {code:200,data:[{...official,freeTrialInfo:{end:30}}]};
+    if (url.startsWith("https://nas.example/rest/search3")) return {
+      "subsonic-response":{status:"ok", searchResult3:{song:[{id:"my-copy",title:"Fixture",artist:"Artist",suffix:"flac",duration:210}]}}
+    };
+    throw Error("Unexpected request");
+  };
+  const track = r.models.track({id:42,name:"Fixture",ar:[{name:"Artist"}],dt:210000},{st:-1});
+  assert.equal(track.unavailable,false);
+  assert.match((await r.plugin.stream(track)).url,/^https:\/\/nas\.example\/rest\/stream\?.*id=my-copy/);
+  assert.equal(r.hifi.getTrackHiFiStatus("42").backend,"subsonic");
+  r.env.settings.hifiTryUnavailable="";
+  assert.equal(r.models.track({id:42,name:"Fixture"},{st:-1}).unavailable,true);
+  await assert.rejects(r.plugin.stream(track),{code:"unavailable"});
+  assert.equal(gdCalls(r).length,0);
 });

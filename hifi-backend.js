@@ -136,7 +136,12 @@ export function readBackendConfig(override) {
   if (backend === "gdstudio") {
     const quality = getSetting("gdQuality", override);
     const gdQuality = ["128", "192", "320", "740", "999"].includes(quality) ? quality : "999";
-    return { backend, gdQuality, losslessOnly, showToast, tryUnavailable: false };
+    const selected = getSetting("gdLibrary", override);
+    const library = ["subsonic", "jellyfin", "webdav"].includes(selected)
+      ? readBackendConfig({ ...override, hifiBackend: selected })
+      : null;
+    const tryUnavailable = isConfigActive(library) && library.tryUnavailable;
+    return { backend, gdQuality, losslessOnly, showToast, library, tryUnavailable };
   }
   const server = normalizeServerUrl(getSetting("hifiServer", override));
   const username = getSetting("hifiUsername", override);

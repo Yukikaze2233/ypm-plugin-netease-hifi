@@ -1,6 +1,7 @@
 import { api, dropLikedCover, fail, id, hasSession, report, requireAccount, resetSession, verify } from "./client.js";
 import * as model from "./models.js";
 import { t } from "./i18n.js";
+import { catalogLink, catalogMenu, catalogSearch, clearCatalogCache, parseCatalogQuery } from "./catalog.js";
 import {
   clearCaches,
   getTrackHiFiStatus,
@@ -135,12 +136,21 @@ export function signOut() {
 
 export async function search({ query = "", kind = "tracks", offset = 0 }) {
   if (!query.trim()) return { [kind]: [], more: false };
+  const start = offsetOf(offset);
+  const parsed = parseCatalogQuery(query.trim());
+  if (parsed.source && (kind !== "tracks" || !parsed.query)) return { [kind]: [], more: false };
+  if (kind === "tracks" && (parsed.source || host.setting?.("gdSearch") === "true")) {
+    return catalogSearch(parsed.query, parsed.source, start, pos => neteaseSearch(parsed.query, kind, pos));
+  }
+  return neteaseSearch(query.trim(), kind, start);
+}
+
+async function neteaseSearch(query, kind, start) {
   const types = { tracks: 1, albums: 10, artists: 100, playlists: 1000 };
   const names = { tracks: "songs", albums: "albums", artists: "artists", playlists: "playlists" };
   const counts = { tracks: "songCount", albums: "albumCount", artists: "artistCount", playlists: "playlistCount" };
   const mappers = { tracks: model.track, albums: model.album, artists: model.artist, playlists: (x) => model.playlist(x, currentId()) };
   if (!types[kind]) fail("unsupported", "不支持这种搜索类型");
-  const start = offsetOf(offset);
   const j = await api("/api/cloudsearch/pc", { s: query.trim(), type: types[kind], limit: PAGE, offset: start, total: true });
   const r = j.result || {};
   const items = r[names[kind]] || [];
@@ -151,7 +161,7 @@ export async function search({ query = "", kind = "tracks", offset = 0 }) {
 }
 
 export async function suggest({ query = "" }) {
-  if (!query.trim()) return [];
+  if (!query.trim() || parseCatalogQuery(query.trim()).source) return [];
   const j = await api("/api/search/suggest/web", { s: query.trim() });
   return [...new Set([
     ...(j.result?.songs || []).map((x) => x.name),
@@ -993,6 +1003,7 @@ export async function testConnection({ settings = {} } = {}) {
 }
 
 export async function stream({ id: value, quality = "high" }) {
+  if (catalogLink(value)) fail("unavailable", "请右键选择「在原平台打开」");
   const songId = id(value);
   const cfg = readBackendConfig();
   if (cfg.backend !== "gdstudio") {
@@ -1027,6 +1038,10 @@ export async function stream({ id: value, quality = "high" }) {
     }
     recordStreamSource(songId, { source: "netease", quality: official.quality, type: official.type });
     return official;
+  }
+  if (cfg.library && cfg.tryUnavailable) {
+    const owned = await resolveHiFiStream(songId, fetchTrackMetaForHiFi, cfg.library);
+    if (owned) return owned;
   }
   fail("unavailable", hasSession() ? "此歌曲需要会员、单独购买，或当前地区无版权；不会以试听片段代替完整歌曲" : "此歌曲需要登录或相应会员权限，请先扫码登录网易云音乐");
 }
@@ -1128,6 +1143,7 @@ function parseYrc(yrc, translationLrc = "") {
 }
 
 export async function lyrics({ id: value }) {
+  if (catalogLink(value)) return { lrc: "", translation: "" };
   const songId = id(value);
   const j = await api("/api/song/lyric", { id: songId, tv: -1, lv: -1, rv: -1, kv: -1, _nmclfl: 1 });
   let lrc = j.lrc?.lyric || "";
@@ -1158,6 +1174,7 @@ export async function lyrics({ id: value }) {
 
 // 歌曲评论：热门评论取接口返回的 hotComments 精选列表，最新评论按 offset 分页。
 export async function comments({ id: value, sort = "new", offset = 0 }) {
+  if (catalogLink(value)) return { comments: [], total: 0, more: false };
   const songId = id(value);
   const start = offsetOf(offset);
   const hot = sort === "hot";
@@ -1181,6 +1198,7 @@ function showToast(message) {
 }
 
 export function trackMenu({ track } = {}) {
+  if (catalogLink(track?.id)) return catalogMenu();
   const items = [
     { id: "heartbeat", title: t("从这里开始心动模式") },
     { id: "open-netease", title: t("在网易云音乐网页打开") },
@@ -1192,6 +1210,13 @@ export function trackMenu({ track } = {}) {
 }
 
 export function menuAction({ id: action, track } = {}) {
+  if (action === "open-catalog" || action === "copy-catalog") {
+    const link = catalogLink(track?.id);
+    if (!link) fail("unavailable", "无效的网易云资源编号");
+    if (action === "copy-catalog") return { copy: link };
+    host.openURL(link);
+    return {};
+  }
   if (action === "heartbeat") return { station: { id: HEARTBEAT, seed: id(track?.id) } };
   if (action === "copy-song-link") {
     if (!canCopySongLink(track)) fail("unavailable", "无效的网易云资源编号");
@@ -1220,6 +1245,7 @@ export function menuAction({ id: action, track } = {}) {
   }
   if (action === "hifi-clear-cache") {
     clearCaches();
+    clearCatalogCache();
     if (typeof host !== "undefined" && typeof host?.cache?.invalidate === "function") {
       try { host.cache.invalidate("stream"); } catch (_) { /* ignore */ }
     }

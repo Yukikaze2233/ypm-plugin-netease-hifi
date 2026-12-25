@@ -1,7 +1,7 @@
 {
   "id": "yukikaze.netease-hifi",
   "name": "网易云音乐 · Hi-Fi 混合源",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "author": "Yukikaze2233",
   "repository": "https://github.com/Yukikaze2233/ypm-plugin-netease-hifi",
   "minAppVersion": "3.2.0",
@@ -142,6 +142,38 @@
         {
           "value": "128",
           "label": "128 kbps"
+        }
+      ]
+    },
+    {
+      "key": "gdSearch",
+      "label": "跨平台歌曲搜索",
+      "type": "boolean",
+      "default": "",
+      "help": "同时向 GD 发送搜索词，补充 JOOX 和哔哩哔哩的结果。右键可在原平台打开。"
+    },
+    {
+      "key": "gdLibrary",
+      "label": "GD 模式下的个人曲库",
+      "type": "select",
+      "default": "",
+      "help": "网易云仅提供试听或不可播时，可从下方配置的个人曲库匹配自有音频。",
+      "options": [
+        {
+          "value": "",
+          "label": "不使用个人曲库"
+        },
+        {
+          "value": "subsonic",
+          "label": "Navidrome / OpenSubsonic"
+        },
+        {
+          "value": "jellyfin",
+          "label": "Jellyfin / Emby"
+        },
+        {
+          "value": "webdav",
+          "label": "WebDAV（NAS / Nextcloud / AList / OpenList）"
         }
       ]
     },

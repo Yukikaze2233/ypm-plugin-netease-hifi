@@ -16,6 +16,14 @@ After NetEase confirms full playback, the plugin requests the same track ID from
 
 Provided by [GD音乐台(music.gdstudio.xyz)](https://music.gdstudio.xyz/). Follow the [API terms](https://music-api.gdstudio.xyz/api.php). Use only authorized content for personal study. No downloading, redistribution or commercial use.
 
+## Cross-platform song search
+
+Enable **Cross-platform song search** to send submitted song queries to GD Studio. Up to four JOOX and four Bilibili listings appear after the first five NetEase tracks, even if NetEase has no matches. Right-click a listing to open the original site or copy its link. Listening is subject to the source platform's permissions.
+
+Use `joox: Beethoven`, `bili: Beethoven` or `netease: Beethoven` to search just one catalog, even when mixed search is off. External metadata stays in memory for five minutes. Regular suggestions, albums, artists and playlists still come from NetEase. NetEase results remain available if GD rate-limits searches.
+
+If you own a separate copy, choose **Personal library in GD mode** and configure your Subsonic, Jellyfin or WebDAV server. With the unavailable-track option enabled, the plugin can match your files when NetEase returns only a preview or no stream. This library is optional and disabled by default. These restricted tracks generate no GD playback requests.
+
 ---
 
 ## Highlights
