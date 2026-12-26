@@ -33,7 +33,8 @@ async function runtime() {
       const params = payload;
       requests.push({ url, payload: params });
       const body = env.reply ? env.reply(params, url) : { code: 200 };
-      return { ok: env.status === 200, status: env.status, headers: { getSetCookie: () => [] }, json: async () => body };
+      const cookies = env.setCookies?.(params, url) || [];
+      return { ok: env.status === 200, status: env.status, headers: { getSetCookie: () => cookies }, json: async () => body };
     },
   });
   const modules = new Map();
@@ -96,9 +97,107 @@ test("会员歌曲服务返回 -110 时继续尝试后续档位，保留原版�
   login(r);
   r.env.reply = p => ({code:200, data:[{id:98,code:p.level==="standard" ? 200 : -110,url:"https://example.test/"+p.level}]});
   assert.equal((await r.plugin.stream({id:"98",quality:"lossless"})).url,"https://example.test/standard");
-  r.env.reply = () => ({code:200,data:[{id:98,code:-110}]});
+  r.env.reply = (_,url) => url.endsWith("/account/get") ?
+    {code:200,profile:{userId:42,vipType:11}} : {code:200,data:[{id:98,code:-110}]};
   await assert.rejects(r.plugin.stream({id:"98"}),e=>e.code==="unavailable"&&e.message.includes("-110"));
-  assert.ok(r.requests.every(q=>q.payload.ids==='["98"]'));
+  assert.equal(r.requests.filter(q=>q.url.endsWith("/account/get")).length,1);
+  assert.ok(r.requests.filter(q=>!q.url.endsWith("/account/get")).every(q=>q.payload.ids==='["98"]'));
+});
+
+test("扫码按轮次保留临时 Cookie，过期重建后不混用已有账号", async () => {
+  const r = await runtime();
+  login(r);
+  let n = 0;
+  r.env.setCookies = () => [
+    ["temp=first; Path=/"], [], ["temp=second; Path=/"], ["flow=ok; HttpOnly"],
+    ["MUSIC_U=new-session; HttpOnly", "__csrf=csrf2; Path=/"], [],
+  ][n-1];
+  r.env.reply = (p, url) => {
+    n++;
+    if (n <= 5) {
+      assert.equal(p.header.MUSIC_U,undefined);
+      assert.equal(r.store.get("cookies").MUSIC_U, "fixture-session");
+    }
+    if (n === 1 || n === 3) {
+      assert.ok(url.endsWith("/unikey"));
+      assert.equal(p.header.temp, undefined);
+      return {code:200, unikey:"qr"+n};
+    }
+    if (n === 2) { assert.equal(p.header.temp,"first"); return {code:800}; }
+    assert.equal(p.header.temp, "second");
+    if (n === 4) return {code:801};
+    assert.equal(p.header.flow, "ok");
+    if (n === 5) return {code:803};
+    assert.equal(p.header.MUSIC_U,"new-session");
+    assert.equal(p.header.__csrf,"csrf2");
+    return {code:200, profile:{ userId:52 }};
+  };
+  const who = await r.plugin.signIn();
+  assert.equal(who.id,"52");
+  assert.equal(n,6);
+  assert.equal(r.store.get("cookies").MUSIC_U,"new-session");
+  assert.equal(r.store.get("sessionEpoch"),1);
+});
+
+test("扫码取消保留现有用户在等待期间更新的登录", async () => {
+  const r = await runtime();
+  login(r);
+  r.env.reply = (_,url) => {
+    if (url.endsWith("/unikey")) return {code:200,unikey:"qr"};
+    r.store.set("cookies",{MUSIC_U:"updated-in-flight"});
+    return {code:-462};
+  };
+  await assert.rejects(r.plugin.signIn(),{code:"failed"});
+  assert.equal(r.store.get("cookies").MUSIC_U,"updated-in-flight");
+  assert.equal(r.store.get("account").id,"42");
+});
+
+test("只在同账号验证更新后重试一次，原编号和所选音质不变", async () => {
+  for (const allowed of [true,false]) {
+    const r = await runtime();
+    login(r);
+    r.env.setCookies = (p,url) => url.endsWith("/account/get") ? ["MUSIC_U=renewed; HttpOnly"] : [];
+    r.env.reply = (p,url) => {
+      if (url.endsWith("/account/get")) return {code:200,profile:{userId:42,vipType:11}};
+      assert.equal(p.ids,'["88"]');
+      assert.equal(p.level,"standard");
+      return {code:200,data:[p.header.MUSIC_U==="renewed" && allowed ?
+        {id:88,code:200,url:"https://example.test/full"} : {id:88,code:-110}]};
+    };
+    const play = r.plugin.stream({id:"88",quality:"standard"});
+    if (allowed) assert.equal((await play).url,"https://example.test/full");
+    else await assert.rejects(play, /会员已识别/);
+    assert.equal(r.requests.length,3);
+    assert.equal(r.store.get("cookies").MUSIC_U,"renewed");
+  }
+});
+
+test("播放核验拒绝跨账号续用，过期登录按登录问题提示", async () => {
+  for (const res of [{code:200,profile:{userId:41}},{code:301}]) {
+    const r = await runtime();
+    login(r);
+    r.env.reply = (p,url) => url.endsWith("/account/get") ? res : {code:200,data:[{id:88,code:-110}]};
+    r.env.setCookies = (p,url) => url.endsWith("/account/get") ? ["MUSIC_U=unexpected"] : [];
+    await assert.rejects(r.plugin.stream({id:"88",quality:"standard"}),{code:"signIn"});
+    assert.equal(r.store.get("cookies").MUSIC_U,"fixture-session");
+    assert.equal(r.requests.length,2);
+  }
+});
+
+test("旧的账号请求即使失败也不能注销刚完成的新登录", async () => {
+  const r = await runtime();
+  login(r);
+  let release;
+  r.env.reply = () => new Promise(resolve => { release=resolve; });
+  const earlier = r.plugin.account();
+  assert.equal(typeof release,"function");
+  r.store.set("cookies",{MUSIC_U:"new-session"});
+  r.store.set("account",{id:"61"});
+  r.store.set("sessionEpoch",1);
+  release({code:301});
+  assert.equal((await earlier).id,"61");
+  assert.equal(r.store.get("cookies").MUSIC_U,"new-session");
+  assert.equal(r.store.get("account").id,"61");
 });
 
 test("不接受另一首同名曲目的播放响应", async () => {

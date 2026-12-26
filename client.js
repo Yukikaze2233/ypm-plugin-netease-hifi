@@ -47,7 +47,7 @@ export function requireAccount() {
 
 export async function api(path, data = {}, options = {}) {
   if (!/^\/api\/[A-Za-z0-9/_-]+$/.test(path)) fail("failed", "无效的接口路径");
-  const jar = options.cookies ?? session();
+  const jar = { ...(options.cookies ?? session()) };
   const epoch = host.storage.get("sessionEpoch") || 0;
   let deviceId = host.storage.get("deviceId");
   if (!deviceId) {
@@ -92,16 +92,18 @@ export async function api(path, data = {}, options = {}) {
     if (code === -462 || code === 405) fail("failed", "网易云要求安全验证，请先在网易云官方客户端完成验证，再稍后扫码重试");
     fail("failed", t("网易云请求失败（{code}）：{message}", { code, message: String(result.message || result.msg || t("请稍后重试")).slice(0, 180) }), false, code);
   }
-  const cookies = { ...jar };
+  const updates = {};
   for (const line of response.headers.getSetCookie()) {
-    const pair = line.split(";", 1)[0];
-    Object.assign(cookies, pairs(pair));
+    Object.assign(updates, pairs(line.split(";", 1)[0]));
   }
-  // 退出登录后，旧的在途请求不能把已清除的会话写回来。
-  if (options.persist !== false && (host.storage.get("sessionEpoch") || 0) === epoch) {
+  const cookies = { ...jar, ...updates };
+  // Never let late requests replace a newer login or refreshed credentials.
+  if (options.persist !== false && Object.keys(updates).length &&
+      (host.storage.get("sessionEpoch") || 0) === epoch) {
     const current = session();
-    for (const line of response.headers.getSetCookie()) Object.assign(current, pairs(line.split(";", 1)[0]));
-    host.storage.set("cookies", current);
+    if (current.MUSIC_U === jar.MUSIC_U && current.__csrf === jar.__csrf) {
+      host.storage.set("cookies", { ...current, ...updates });
+    }
   }
   return options.withCookies ? { result, cookies } : result;
 }
@@ -176,13 +178,34 @@ export async function setOwnedPlaylistTrack(ctx, pid, trackId, on, specialType =
   if (await contains() !== on) fail("failed", "未能确认歌单更新，请刷新后查看");
 }
 
+// Revalidate only the current login. No new sign-in and no cross-account retry.
+export async function recheckPlaybackSession(ctx, before) {
+  ctx.check();
+  const current = { ...session() };
+  const { result, cookies } = await api("/api/w/nuser/account/get", {}, {
+    cookies: current, withCookies: true, persist: false, timeoutMs: 4500,
+  });
+  ctx.check();
+  if (!cookies.MUSIC_U || String(result.profile?.userId) !== ctx.user) {
+    fail("signIn", "无法确认网易云账号，请重新登录");
+  }
+  const latest = session();
+  const changed = (a, b) => a.MUSIC_U !== b.MUSIC_U || a.__csrf !== b.__csrf;
+  if (changed(latest, current)) fail("signIn", "登录状态已变化，请重新扫码");
+  if (changed(cookies, current)) host.storage.set("cookies", { ...latest, ...cookies });
+  return { renewed: changed(cookies, before), member: Number(result.profile.vipType) > 0 };
+}
+
 export async function verify(cookies = session(), checkCurrent = () => {}) {
   const epoch = host.storage.get("sessionEpoch") || 0;
+  const active = session().MUSIC_U;
   const { result, cookies: updated } = await api("/api/w/nuser/account/get", {}, {
     cookies, persist: false, withCookies: true,
   });
   const p = result.profile;
-  if ((host.storage.get("sessionEpoch") || 0) !== epoch) fail("signIn", "登录状态已变化，请重新扫码");
+  if ((host.storage.get("sessionEpoch") || 0) !== epoch || session().MUSIC_U !== active) {
+    fail("signIn", "登录状态已变化，请重新扫码");
+  }
   checkCurrent();
   if (!p?.userId || !updated.MUSIC_U) fail("signIn", "无法确认网易云账号，请重新登录");
   const account = { id: String(p.userId), name: p.nickname || t("网易云用户"), imageUrl: p.avatarUrl || "" };

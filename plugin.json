@@ -1,7 +1,7 @@
 {
   "id": "yukikaze.netease-hifi",
   "name": "网易云音乐 · Hi-Fi 混合源",
-  "version": "1.7.1",
+  "version": "1.7.2",
   "author": "Yukikaze2233",
   "repository": "https://github.com/Yukikaze2233/ypm-plugin-netease-hifi",
   "minAppVersion": "3.2.0",

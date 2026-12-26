@@ -1,4 +1,4 @@
-import { api, dropLikedCover, fail, id, hasSession, report, requireAccount, resetSession, setOwnedPlaylistTrack, verify } from "./client.js";
+import { api, dropLikedCover, fail, id, hasSession, recheckPlaybackSession, report, requireAccount, resetSession, session, setOwnedPlaylistTrack, verify } from "./client.js";
 import * as model from "./models.js";
 import { t } from "./i18n.js";
 import { catalogLink, catalogMenu, catalogSearch, clearCatalogCache, isCatalogSong, parseCatalogQuery } from "./catalog.js";
@@ -38,23 +38,25 @@ let likedCache = null;
 
 export async function account() {
   if (!hasSession()) return null;
+  const key = sessionKey(currentId());
+  const token = session().MUSIC_U;
   try { return await verify(); }
   catch (e) {
     // 网络错误保留会话，只有确实过期时才清掉。
     if (e.code !== "signIn") throw e;
+    if (sessionKey(currentId()) !== key || session().MUSIC_U !== token) {
+      return hasSession() ? host.storage.get("account") || null : null;
+    }
     resetSession();
     return null;
   }
 }
 
 export async function signIn() {
-  // 生成新二维码时保留原会话；用户取消或网络失败不会登出已有账号。
-  const original = host.storage.get("cookies");
-  const originalAccount = host.storage.get("account");
+  // Keep the QR transaction isolated until account verification succeeds.
   const epoch = host.storage.get("sessionEpoch") || 0;
   const sequence = ++loginSequence;
   const deadline = Date.now() + 8 * 60 * 1000;
-  let succeeded = false;
   function current() {
     if (sequence !== loginSequence || (host.storage.get("sessionEpoch") || 0) !== epoch) {
       fail("signIn", "扫码登录已取消，请重新点击登录");
@@ -82,8 +84,11 @@ export async function signIn() {
     while (Date.now() < deadline) {
       current();
       host.signInPrompt({ text: t("正在获取新的登录二维码…") });
-      const keyResult = await request("/api/login/qrcode/unikey", { type: 3 }, { cookies: {}, persist: false });
-      const key = keyResult.unikey;
+      const keyResult = await request("/api/login/qrcode/unikey", { type: 3 }, {
+        cookies: {}, persist: false, withCookies: true,
+      });
+      let qrCookies = keyResult.cookies;
+      const key = keyResult.result.unikey;
       if (!key) fail("failed", "网易云未返回登录二维码，请稍后重试");
       const qr = `https://music.163.com/login?codekey=${encodeURIComponent(key)}`;
       const created = Date.now();
@@ -95,8 +100,9 @@ export async function signIn() {
         current();
         if (Date.now() - created >= 120000) break;
         const { result, cookies } = await request("/api/login/qrcode/client/login", { key, type: 3 }, {
-          cookies: {}, raw: true, persist: false, withCookies: true,
+          cookies: qrCookies, raw: true, persist: false, withCookies: true,
         }, qr);
+        qrCookies = cookies;
         switch (Number(result.code)) {
           case 800:
             host.signInPrompt({ text: t("二维码已过期，正在刷新…") });
@@ -109,10 +115,15 @@ export async function signIn() {
             host.signInPrompt({ qr, text: t("已扫码，请在手机上确认登录") });
             break;
           case 803: {
-            const result = await verify(cookies, current);
+            const account = await verify(qrCookies, current);
             current();
-            succeeded = true;
-            return result;
+            host.storage.set("sessionEpoch", epoch + 1);
+            likedPlaylistCache = null;
+            likedCache = null;
+            clearCloudIndex();
+            clearCatalogCache();
+            clearCaches();
+            return account;
           }
           default:
             fail("failed", "网易云暂时无法完成扫码登录，请先在官方客户端完成安全验证后重试");
@@ -123,10 +134,6 @@ export async function signIn() {
   } finally {
     // 重新点登录后，旧调用的结果不能清掉新调用的二维码或覆盖其会话。
     if (sequence === loginSequence) host.signInPrompt();
-    if (!succeeded && sequence === loginSequence && (host.storage.get("sessionEpoch") || 0) === epoch) {
-      host.storage.set("cookies", original ?? null);
-      host.storage.set("account", originalAccount ?? null);
-    }
   }
 }
 
@@ -1056,7 +1063,12 @@ export async function testConnection({ settings = {} } = {}) {
 
 export async function stream({ id: value, quality = "high" }) {
   if (catalogLink(value)) fail("unavailable", "请右键选择「在原平台打开」");
-  const songId = id(value);
+  const ctx = hasSession() && currentId() ? saveContext() : null;
+  const initial = ctx ? { ...session() } : null;
+  return resolveStream(id(value), quality, ctx, initial);
+}
+
+async function resolveStream(songId, quality, ctx, initial, checkedMember = false) {
   const cfg = readBackendConfig();
   const owned = inMyCloud(songId);
   if (!owned && cfg.backend !== "gdstudio") {
@@ -1080,6 +1092,7 @@ export async function stream({ id: value, quality = "high" }) {
   for (const candidate of order.slice(order.indexOf(selected))) {
     const level = levels[candidate];
     const j = await api("/api/song/enhance/player/url/v1", { ids: JSON.stringify([songId]), level, encodeType: "flac" });
+    ctx?.check();
     const s = j.data?.[0];
     if (s?.id != null && String(s.id) !== songId) continue;
     if (Number(s?.code) === -110) {
@@ -1106,6 +1119,14 @@ export async function stream({ id: value, quality = "high" }) {
     const owned = await resolveHiFiStream(songId, fetchTrackMetaForHiFi, cfg.library);
     if (owned) return owned;
   }
+  if (refused && initial) {
+    const check = await recheckPlaybackSession(ctx, initial);
+    ctx.check();
+    // Only a server-issued change to the verified session can justify one retry.
+    if (check.renewed) return resolveStream(songId, quality, ctx, null, check.member);
+    checkedMember = check.member;
+  }
+  if (refused && checkedMember) fail("unavailable", "会员已识别，网易云未提供此版本的完整播放地址（-110）");
   if (refused && hasSession()) fail("unavailable", "网易云未返回这个版本的完整播放地址（-110）");
   fail("unavailable", hasSession() ? "此歌曲需要会员、单独购买，或当前地区无版权；不会以试听片段代替完整歌曲" : "此歌曲需要登录或相应会员权限，请先扫码登录网易云音乐");
 }
