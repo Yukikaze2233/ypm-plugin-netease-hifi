@@ -244,7 +244,7 @@ function collect(run, query, sources, pages) {
   }
 }
 
-function interleave(local, extra, query, cloudFirst) {
+function interleave(local, extra, query, cloudFirst, keepPair = false) {
   // The All tab renders five rows. Give two of them to discoveries when
   // available, moving an exact title ahead of a weaker first NetEase hit.
   const tracks = [];
@@ -253,7 +253,7 @@ function interleave(local, extra, query, cloudFirst) {
   const exact = !cloudFirst && local.length && (best === 2 || best === 4) &&
     rank(query, normalized(local[0].name), normalized(local[0].artists?.[0]?.name)) < best;
   while (a < local.length || b < extra.length) {
-    const slot = b === 0 ? (exact ? 0 : 1) : 3 * b;
+    const slot = b === 0 ? (keepPair ? 2 : exact ? 0 : 1) : 3 * b;
     if (b < extra.length && (a === local.length || tracks.length >= slot)) tracks.push(extra[b++].track);
     else tracks.push(local[a++]);
   }
@@ -272,7 +272,12 @@ async function mixedPage(run, query, neteaseSearch, ownHits) {
   const tracksFromNetEase = local.value?.tracks || [];
   const nativeIds = new Set(tracksFromNetEase.map(x => x.id));
   const cloud = (personal.value || []).filter(x => !nativeIds.has(x.id));
-  const net = cloud.concat(tracksFromNetEase);
+  // Keep a native exact hit ahead of the same artist's alternate edition.
+  // The alias is only for discovery and never substitutes a playback ID.
+  const lead = tracksFromNetEase[0];
+  const keepPair = Boolean(lead && cloud[0]?.searchAlias === term && normalized(lead.name) === term &&
+    lead.artists?.some(a => a.name && cloud[0].artists?.some(b => normalized(b.name) === normalized(a.name))));
+  const net = keepPair ? [lead, ...cloud, ...tracksFromNetEase.slice(1)] : cloud.concat(tracksFromNetEase);
   const hasExternal = run.pending.length || pages.some(p => p.value?.items.length);
   if (!net.length && !hasExternal && local.status === "rejected") throw local.reason;
   if (!net.length && pages.length && pages.every(p => p.status === "rejected")) throw pages[0].reason;
@@ -299,7 +304,7 @@ async function mixedPage(run, query, neteaseSearch, ownHits) {
   const extra = run.pending.splice(0, EXTRA_PAGE);
   for (const item of extra) rememberCatalogTrack(item.track);
   // A verified personal copy takes precedence over an unrelated exact title.
-  const tracks = interleave(net, extra, term, cloud.length > 0);
+  const tracks = interleave(net, extra, term, cloud.length > 0, keepPair);
   run.offset += tracks.length;
   run.extraCount += extra.length + cloud.length;
   const open = run.pages.size > 0 || run.pending.length > 0;

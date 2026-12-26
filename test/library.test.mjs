@@ -20,7 +20,8 @@ async function runtime() {
     URL, URLSearchParams, AbortSignal, console,
     setTimeout: (fn, ms) => setTimeout(fn, Math.min(ms, 1)),
     host: {
-      setting: () => "",
+      setting: key => env.settings?.[key] || "",
+      files: { readText: key => key === "cloud-labels-42.json" ? JSON.stringify(env.labels || {}) : null },
       t: (message) => message,
       storage: { get: (key) => store.get(key), set: (key, value) => store.set(key, value), remove: (key) => store.delete(key) },
       crypto: { md5: () => "fixture", aesEcbEncrypt: (_, text) => { payload = JSON.parse(text.split("-36cd479b6b5-")[1]); return "fixture"; } },
@@ -53,6 +54,59 @@ function login(r) {
   r.store.set("cookies", { MUSIC_U: "fixture-session" });
   r.store.set("account", { id: "42", name: "测试用户" });
 }
+
+test("云盘别名单独展示 MV 和原声，查找不覆盖原声播放与红心编号", async () => {
+  const r = await runtime();
+  login(r);
+  r.env.settings = { intlSearch:"true" };
+  r.env.labels = { "321": { original:"untagged", name:"MV · Example", searchTitle:"Example",
+    duration:244000, artists:[{name:"Singer"}] } };
+  const written = [];
+  r.env.reply = (data, url) => {
+    if (url.endsWith("/cloud/get")) return {code:200, count:1, data:[
+      {songId:321,songName:"untagged",simpleSong:{dt:244000}},
+    ]};
+    if (url.endsWith("/cloudsearch/pc")) return {code:200, result:{
+      songCount:1, songs:[{id:678,name:"Example",dt:226000,ar:[{name:"Singer"}],privilege:{st:0,pl:0}}]
+    }};
+    if (url.endsWith("/radio/like")) {
+      written.push(data.trackId);
+      return { code:200 };
+    }
+    if (url.endsWith("/player/url/v1")) {
+      const songId = JSON.parse(data.ids)[0];
+      return { code:200, data:[{ id:songId, type:"mp3", url:"https://example.test/" + songId }] };
+    }
+    return {results:[], data:[]};
+  };
+  const r1 = await r.plugin.search({query:"example"});
+  assert.deepEqual(json(r1.tracks.map(x=>x.id)), ["678","321"]);
+  assert.ok(r1.tracks.every(x=>!("searchAlias" in x)));
+  assert.ok(r1.tracks.some(x=>x.id==="321" && !x.unavailable && x.duration===244000 && x.name==="MV · Example"));
+  assert.ok(r1.tracks.some(x=>x.id==="678" && !x.unavailable && x.duration===226000 && x.name==="Example"));
+  for (const id of ["678","321"]) {
+    assert.equal((await r.plugin.stream({id})).url,"https://example.test/"+id);
+    await r.plugin.like({id,on:true});
+  }
+  assert.deepEqual(written,["678","321"]);
+});
+
+test("会员歌曲服务返回 -110 时继续尝试后续档位，保留原版编号", async () => {
+  const r = await runtime();
+  login(r);
+  r.env.reply = p => ({code:200, data:[{id:98,code:p.level==="standard" ? 200 : -110,url:"https://example.test/"+p.level}]});
+  assert.equal((await r.plugin.stream({id:"98",quality:"lossless"})).url,"https://example.test/standard");
+  r.env.reply = () => ({code:200,data:[{id:98,code:-110}]});
+  await assert.rejects(r.plugin.stream({id:"98"}),e=>e.code==="unavailable"&&e.message.includes("-110"));
+  assert.ok(r.requests.every(q=>q.payload.ids==='["98"]'));
+});
+
+test("不接受另一首同名曲目的播放响应", async () => {
+  const r = await runtime();
+  login(r);
+  r.env.reply = () => ({code:200,data:[{id:99,code:200,url:"https://example.test/99"}]});
+  await assert.rejects(r.plugin.stream({id:"98"}), {code:"unavailable"});
+});
 
 async function cloudFixture(options = {}) {
   const r = await runtime();

@@ -1076,10 +1076,16 @@ export async function stream({ id: value, quality = "high" }) {
   const setting = typeof host.setting === "function" ? host.setting("quality") : "";
   // 插件设置优先于宿主的默认档位；空设置保留原来的跟随行为。
   const selected = order.includes(setting) ? setting : order.includes(quality) ? quality : "high";
+  let refused = false;
   for (const candidate of order.slice(order.indexOf(selected))) {
     const level = levels[candidate];
     const j = await api("/api/song/enhance/player/url/v1", { ids: JSON.stringify([songId]), level, encodeType: "flac" });
     const s = j.data?.[0];
+    if (s?.id != null && String(s.id) !== songId) continue;
+    if (Number(s?.code) === -110) {
+      refused = true;
+      continue;
+    }
     // 无完整音频时只向下尝试；登录失效、网络和验证错误由 api 原样报告。
     if (!s?.url || (s.freeTrialInfo && s.freeTrialInfo !== "null")) continue;
     if (!/^https?:\/\//i.test(s.url)) fail("unavailable", "网易云未返回有效的音频地址");
@@ -1100,6 +1106,7 @@ export async function stream({ id: value, quality = "high" }) {
     const owned = await resolveHiFiStream(songId, fetchTrackMetaForHiFi, cfg.library);
     if (owned) return owned;
   }
+  if (refused && hasSession()) fail("unavailable", "网易云未返回这个版本的完整播放地址（-110）");
   fail("unavailable", hasSession() ? "此歌曲需要会员、单独购买，或当前地区无版权；不会以试听片段代替完整歌曲" : "此歌曲需要登录或相应会员权限，请先扫码登录网易云音乐");
 }
 

@@ -40,6 +40,8 @@ When the heart endpoint returns application code 400 for a personal upload, the 
 
 ## Cross-platform song search
 
+Personal cloud labels can include a `searchTitle` alias for a separate edition such as a music video. A native exact match by the same artist stays ahead of the alternate edition. Each result keeps its own playback, heart and playlist ID. A NetEase `-110` response triggers the remaining quality checks. If no full stream is available, the plugin shows the error code.
+
 When signed in, regular mixed search and `gd:` prioritize matching personal cloud tracks. Double-click to play the cloud file in YesPlayMusic. Likes and playlist additions use the uploaded song ID. No audio is uploaded from discovery links. Lyrics use the service's timed text or embedded cloud lyrics where available. For missing album IDs, the album page lists personal tracks with the same album and artists.
 
 The plugin indexes up to 5,000 cloud records per account in memory for five minutes. It skips automatic substitution for ambiguous matches and incomplete listings. Unmatched discovery links stay gray.

@@ -192,6 +192,8 @@ async function loadCloudIndex(ctx) {
           typeof label.name === "string" && label.name && Array.isArray(label.artists) &&
           label.artists.length && label.artists.every(a => typeof a.name === "string" && a.name)) {
         row.name = label.name;
+        // Search aliases never affect the version-specific key used for likes.
+        if (typeof label.searchTitle === "string") row.searchTitle = norm(label.searchTitle);
         row.artistRefs = label.artists.map(a => ({ id: valid(a.id) ? a.id : "", name: a.name }));
         row.artists = row.artistRefs.map(a => a.name);
         row.album = row.album || label.album;
@@ -262,9 +264,9 @@ function cloudHits(library, query, exact) {
     const title = norm(row.name);
     const artists = row.artists.map(norm);
     const base = title.replace(/\s*\(feat\.?\s+[^)]+\)$/i, "").replace(/^《([^》]+)》.*$/, "$1");
-    const full = artists.some(artist => [title, base].some(name =>
+    const full = artists.some(artist => [title, base, row.searchTitle].filter(Boolean).some(name =>
       term === name + " " + artist || term === artist + " " + name));
-    const score = full ? 5 : term === title ? 4 : term === base ? 3 : artists.includes(term) ? 2 : 0;
+    const score = full ? 5 : term === title ? 4 : term === base || term === row.searchTitle ? 3 : artists.includes(term) ? 2 : 0;
     if (!score && (exact || ![title, ...artists, norm(row.album)].some(value => value.includes(term)))) continue;
     matches.push({ row, score });
   }
@@ -290,7 +292,9 @@ export async function matchCloudResults(query, source, offset, search) {
   const ctx = saveContext();
   const index = readCloudIndex(ctx).catch(() => null);
   const own = !offset && (!source || source === "gd") ? index.then(library =>
-    library ? cloudHits(library, query, true).slice(0, 10).map(row => fromCloud(row)) : []) : undefined;
+    library ? cloudHits(library, query, true).slice(0, 10).map(row => ({
+      ...fromCloud(row), searchAlias: row.searchTitle,
+    })) : []) : undefined;
   const [result, library] = await Promise.all([search(own), index]);
   ctx.check();
   if (!library || !result.tracks?.length) return result;
