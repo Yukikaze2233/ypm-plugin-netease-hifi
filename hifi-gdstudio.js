@@ -2,6 +2,8 @@
 import { t } from "./i18n.js";
 
 const ENDPOINT = "https://music-api.gdstudio.xyz/api.php";
+// Slow catalog responses can take 14–18 s. Leave headroom for the host's 30 s search deadline.
+const CATALOG_TIMEOUT_MS = 22000;
 const requests = [];
 const pending = new Map();
 let blockedUntil = 0;
@@ -42,7 +44,7 @@ export async function testGdStudioConnection(timeout) {
 
 export async function searchGdCatalog(source, name, page) {
   if (!["netease", "joox", "bilibili"].includes(source)) return [];
-  const rows = await request({ types: "search", source, name, count: "30", pages: String(page) }, 3500);
+  const rows = await request({ types: "search", source, name, count: "30", pages: String(page) }, CATALOG_TIMEOUT_MS);
   if (!Array.isArray(rows)) throw new Error(t("GD 音乐台返回了无法识别的响应"));
   return rows;
 }

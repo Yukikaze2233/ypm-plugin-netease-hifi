@@ -22,6 +22,7 @@ async function runtime(initialSettings = {}) {
   let payload = null;
   const env = {
     settings: { ...defaults, ...initialSettings },
+    timeouts: new WeakMap(),
     reply: null,
   };
   const context = vm.createContext({
@@ -29,7 +30,13 @@ async function runtime(initialSettings = {}) {
     URLSearchParams,
     Date: class extends Date { static now() { return env.now ?? Date.now(); } },
     TextEncoder,
-    AbortSignal,
+    AbortSignal: {
+      timeout(ms) {
+        const signal = AbortSignal.timeout(ms);
+        env.timeouts.set(signal, ms);
+        return signal;
+      },
+    },
     console: {
       log: () => {},
       info: () => {},
@@ -779,6 +786,19 @@ async function gdRuntime(settings = {}) {
   };
   return r;
 }
+
+test("GD 三个目录的搜索超时为 22 秒，连接测试和播放仍分别为 8 秒与 4.5 秒", async () => {
+  const r = await gdRuntime();
+  r.env.gd = [];
+  await r.plugin.search({ query: "gd: Example" });
+  await r.plugin.testConnection({ settings: { hifiBackend: "gdstudio" } });
+  r.env.gd = gdFlac;
+  await r.plugin.stream({ id: "901" });
+  const calls = gdCalls(r);
+  assert.deepEqual(calls.slice(0, 3).map(x => new URL(x.url).searchParams.get("source")).sort(),
+    ["bilibili", "joox", "netease"]);
+  assert.deepEqual(calls.map(x => r.env.timeouts.get(x.init.signal)), [22000, 22000, 22000, 8000, 4500]);
+});
 
 test("GD 连接测试使用无个人信息的搜索，能识别空数组、异常 JSON 结构和限流", async () => {
   const r = await gdRuntime({ hifiBackend: "" });
