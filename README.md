@@ -30,13 +30,18 @@ Automatic lookup checks up to 50 catalog results and ten cloud pages. A partial 
 
 ## Cross-platform song search
 
+When signed in, regular mixed search and `gd:` prioritize matching personal cloud tracks. Double-click to play the cloud file in YesPlayMusic. Likes and playlist additions use the uploaded song ID. No audio is uploaded from discovery links. Lyrics use the service's timed text or embedded cloud lyrics where available. For missing album IDs, the album page lists personal tracks with the same album and artists.
+
+The plugin indexes up to 5,000 cloud records per account in memory for five minutes. It skips automatic substitution for ambiguous matches and incomplete listings. Unmatched discovery links stay gray.
+
 Enable **Cross-platform song search** and enter a song, artist or `song - artist`. The plugin queries NetEase and [GD Studio](https://music-api.gdstudio.xyz/api.php) (JOOX, Bilibili and NetEase). Matches from other catalogs appear in the first five songs on **All**. Use **Load more** on **Songs** for additional results. Each batch includes up to 30 discoveries. The count shows loaded rows when the full total is unknown.
 
 **International catalog search** sends submitted song queries to Apple Music US and Japan and to Deezer. Queries containing Han characters also search Apple Music Hong Kong and Taiwan. Both search options are independent.
 
 | Example | Catalogs |
 | --- | --- |
-| `gd: Beethoven` | Only GD Studio’s three supported sources |
+| `gd: Beethoven` | GD Studio’s three supported sources and personal cloud matches |
+| `cloud: Beethoven` | Personal NetEase cloud only. No search term is sent to external catalogs. |
 | `gdn:`, `joox:`, `bili:` followed by a query | Only NetEase, JOOX or Bilibili via GD Studio |
 | `ext: Beethoven` | JOOX, Bilibili and the international catalogs, excluding NetEase |
 | `netease: Beethoven` | Official NetEase search only |

@@ -154,11 +154,11 @@ export function parseCatalogQuery(raw) {
   const prefix = match?.[1].toLowerCase();
   const aliases = { bili: "bilibili", us: "apple", tencent: "qq", yt: "ytmusic" };
   const source = Object.hasOwn(aliases, prefix) ? aliases[prefix] : prefix;
-  if (!["netease", "ext", "gd"].includes(source) && !Object.hasOwn(labels, source)) return { query: raw };
+  if (!["netease", "ext", "gd", "cloud"].includes(source) && !Object.hasOwn(labels, source)) return { query: raw };
   return { source, query: match[2].trim() };
 }
 
-export async function catalogSearch(query, source, offset, neteaseSearch) {
+export async function catalogSearch(query, source, offset, neteaseSearch, ownHits) {
   if (source === "netease") return neteaseSearch(offset);
   if (Object.hasOwn(sites, source)) {
     if (offset) return { tracks: [], more: false };
@@ -201,7 +201,7 @@ export async function catalogSearch(query, source, offset, neteaseSearch) {
   put(searches, key, run);
   run.lastOffset = offset;
   run.busy = true;
-  run.last = mixedPage(run, query, neteaseSearch).catch(error => {
+  run.last = mixedPage(run, query, neteaseSearch, ownHits).catch(error => {
     run.lastOffset = null;
     throw error;
   }).finally(() => { run.busy = false; });
@@ -244,13 +244,13 @@ function collect(run, query, sources, pages) {
   }
 }
 
-function interleave(local, extra, query) {
+function interleave(local, extra, query, cloudFirst) {
   // The All tab renders five rows. Give two of them to discoveries when
   // available, moving an exact title ahead of a weaker first NetEase hit.
   const tracks = [];
   let a = 0, b = 0;
   const best = extra.length ? rank(query, ...extra[0].key.split("\n")) : 0;
-  const exact = local.length && (best === 2 || best === 4) &&
+  const exact = !cloudFirst && local.length && (best === 2 || best === 4) &&
     rank(query, normalized(local[0].name), normalized(local[0].artists?.[0]?.name)) < best;
   while (a < local.length || b < extra.length) {
     const slot = b === 0 ? (exact ? 0 : 1) : 3 * b;
@@ -260,17 +260,21 @@ function interleave(local, extra, query) {
   return tracks;
 }
 
-async function mixedPage(run, query, neteaseSearch) {
+async function mixedPage(run, query, neteaseSearch, ownHits) {
   const term = normalized(query);
   // Consume buffered candidates before requesting another batch from providers.
   const sources = run.pending.length ? [] : [...run.pages];
-  const [local, ...pages] = await Promise.allSettled([
+  const [local, personal, ...pages] = await Promise.allSettled([
     run.netOffset === null ? null : neteaseSearch(run.netOffset),
+    ownHits,
     ...sources.map(([s, page]) => pageOf(s, query, page)),
   ]);
-  const net = local.value?.tracks || [];
+  const tracksFromNetEase = local.value?.tracks || [];
+  const nativeIds = new Set(tracksFromNetEase.map(x => x.id));
+  const cloud = (personal.value || []).filter(x => !nativeIds.has(x.id));
+  const net = cloud.concat(tracksFromNetEase);
   const hasExternal = run.pending.length || pages.some(p => p.value?.items.length);
-  if (!hasExternal && local.status === "rejected") throw local.reason;
+  if (!net.length && !hasExternal && local.status === "rejected") throw local.reason;
   if (!net.length && pages.length && pages.every(p => p.status === "rejected")) throw pages[0].reason;
   if (run.gdOnly) {
     const missing = sources.filter((_, i) => pages[i].status === "rejected").map(([s]) => labels[s]);
@@ -278,7 +282,7 @@ async function mixedPage(run, query, neteaseSearch) {
   }
 
   if (local.value) {
-    run.netOffset = local.value.more && net.length ? run.netOffset + net.length : null;
+    run.netOffset = local.value.more && tracksFromNetEase.length ? run.netOffset + tracksFromNetEase.length : null;
     if (typeof local.value.total === "number") run.netTotal = local.value.total;
   } else if (!run.offset) {
     run.netOffset = null;
@@ -294,9 +298,10 @@ async function mixedPage(run, query, neteaseSearch) {
   collect(run, term, sources, pages);
   const extra = run.pending.splice(0, EXTRA_PAGE);
   for (const item of extra) rememberCatalogTrack(item.track);
-  const tracks = interleave(net, extra, term);
+  // A verified personal copy takes precedence over an unrelated exact title.
+  const tracks = interleave(net, extra, term, cloud.length > 0);
   run.offset += tracks.length;
-  run.extraCount += extra.length;
+  run.extraCount += extra.length + cloud.length;
   const open = run.pages.size > 0 || run.pending.length > 0;
   const more = tracks.length > 0 && (open || run.netOffset !== null);
   // The host keeps the first page's total forever. While external providers

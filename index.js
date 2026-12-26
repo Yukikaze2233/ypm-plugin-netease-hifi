@@ -2,7 +2,10 @@ import { api, dropLikedCover, fail, id, hasSession, report, requireAccount, rese
 import * as model from "./models.js";
 import { t } from "./i18n.js";
 import { catalogLink, catalogMenu, catalogSearch, clearCatalogCache, isCatalogSong, parseCatalogQuery } from "./catalog.js";
-import { linkedIds, pendingPage, prepareTracks, saveAction, saveContext, saveMenu, savedTracks } from "./catalog-save.js";
+import {
+  clearCloudIndex, cloudLyricId, inMyCloud, linkedIds, matchCloudResults, myCloudAlbum, pendingPage,
+  prepareTracks, saveAction, saveContext, saveMenu, savedTracks, searchCloud,
+} from "./catalog-save.js";
 import {
   clearCaches,
   getTrackHiFiStatus,
@@ -143,7 +146,10 @@ export async function search({ query = "", kind = "tracks", offset = 0 }) {
   if (kind === "tracks" && (parsed.source || host.setting?.("gdSearch") === "true" || host.setting?.("intlSearch") === "true")) {
     // Accept both "song - artist" and "artist - song" without splitting hyphenated names.
     const term = parsed.source === "netease" ? parsed.query : parsed.query.replace(/\s+[-–—－]\s+/g, " ");
-    return catalogSearch(term, parsed.source, start, pos => neteaseSearch(term, kind, pos));
+    if (parsed.source === "cloud") return searchCloud(term, start);
+    const search = own => catalogSearch(term, parsed.source, start, pos => neteaseSearch(term, kind, pos), own);
+    return parsed.source === "netease" || ["qq","kuwo","spotify","ytmusic","qobuz","tidal"].includes(parsed.source)
+      ? search() : matchCloudResults(term, parsed.source, start, search);
   }
   return neteaseSearch(query.trim(), kind, start);
 }
@@ -189,6 +195,7 @@ async function details(ids) {
 }
 
 export async function album({ id: value }) {
+  if (String(value).startsWith("my-cloud:")) return myCloudAlbum(String(value));
   const albumId = id(value);
   const key = sessionKey(currentId());
   const catalog = api(`/api/v1/album/${albumId}`);
@@ -1031,7 +1038,8 @@ export async function stream({ id: value, quality = "high" }) {
   if (catalogLink(value)) fail("unavailable", "请右键选择「在原平台打开」");
   const songId = id(value);
   const cfg = readBackendConfig();
-  if (cfg.backend !== "gdstudio") {
+  const owned = inMyCloud(songId);
+  if (!owned && cfg.backend !== "gdstudio") {
     const hifiStream = await resolveHiFiStream(songId, fetchTrackMetaForHiFi, cfg);
     if (hifiStream) return hifiStream;
   }
@@ -1057,14 +1065,15 @@ export async function stream({ id: value, quality = "high" }) {
     if (!/^https?:\/\//i.test(s.url)) fail("unavailable", "网易云未返回有效的音频地址");
     const official = { url: s.url.replace(/^http:\/\//i, "https://"), type: s.type || "mp3", quality: s.level || level, bitRate: s.br || 0, size: s.size || 0 };
     // Check full-track availability before even consulting a cached GD match.
-    if (cfg.backend === "gdstudio") {
+    if (!owned && cfg.backend === "gdstudio") {
       const alternate = await resolveHiFiStream(songId, null, cfg, { raw: s, stream: official });
       if (alternate) return alternate;
     }
     recordStreamSource(songId, { source: "netease", quality: official.quality, type: official.type });
+    if (owned && cfg.showToast) showToast(t("我的云盘") + " · " + official.type.toUpperCase());
     return official;
   }
-  if (cfg.library && cfg.tryUnavailable) {
+  if (!owned && cfg.library && cfg.tryUnavailable) {
     const owned = await resolveHiFiStream(songId, fetchTrackMetaForHiFi, cfg.library);
     if (owned) return owned;
   }
@@ -1170,7 +1179,8 @@ function parseYrc(yrc, translationLrc = "") {
 export async function lyrics({ id: value }) {
   if (catalogLink(value)) return { lrc: "", translation: "" };
   const songId = id(value);
-  const j = await api("/api/song/lyric", { id: songId, tv: -1, lv: -1, rv: -1, kv: -1, _nmclfl: 1 });
+  const lyricId = cloudLyricId(songId) || songId;
+  const j = await api("/api/song/lyric", { id: lyricId, tv: -1, lv: -1, rv: -1, kv: -1, _nmclfl: 1 });
   let lrc = j.lrc?.lyric || "";
   let translation = j.tlyric?.lyric || "";
   // yrc 才是带逐字时间的版本；取不到就只交行级 lrc，由宿主退回逐行滚动。
@@ -1256,7 +1266,9 @@ export function menuAction({ id: action, track } = {}) {
     const songId = String(track?.id ?? "").trim();
     const status = songId ? getTrackHiFiStatus(songId) : null;
     let message;
-    if (status?.backend === "gdstudio") {
+    if (inMyCloud(songId)) {
+      message = [t("我的云盘"), String(status?.type || "").toUpperCase(), status?.quality].filter(Boolean).join(" · ");
+    } else if (status?.backend === "gdstudio") {
       message = status.label;
     } else if (status?.source === "hifi") {
       message = t("上次命中 Hi-Fi 无损：{label}", { label: status.label });
@@ -1276,6 +1288,7 @@ export function menuAction({ id: action, track } = {}) {
   if (action === "hifi-clear-cache") {
     clearCaches();
     clearCatalogCache();
+    clearCloudIndex();
     if (typeof host !== "undefined" && typeof host?.cache?.invalidate === "function") {
       try { host.cache.invalidate("stream"); } catch (_) { /* ignore */ }
     }

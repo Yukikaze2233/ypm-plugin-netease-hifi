@@ -2,9 +2,11 @@
 import { api, fail, hasSession, id, requireAccount } from "./client.js";
 import { catalogLink, catalogTitle, catalogTrack, isCatalogSong, rememberCatalogTrack } from "./catalog.js";
 import { t } from "./i18n.js";
+import { foldHan } from "./catalog-han.js";
+import { cloudTrack } from "./models.js";
 
 const valid = value => /^[1-9]\d*$/.test(String(value ?? ""));
-const norm = value => String(value || "").normalize("NFKC").toLowerCase().replace(/\s+/g, " ").trim();
+const norm = value => foldHan(String(value || "").normalize("NFKC").toLowerCase().replace(/\s+/g, " ").trim());
 const account = () => hasSession() ? String(host.storage.get("account")?.id || "") : "";
 const epoch = () => String(host.storage.get("sessionEpoch") || 0);
 let selection = null;
@@ -84,7 +86,7 @@ function metadata(song, cloud) {
   return {
     id: cloud?.songId || song.id,
     name: cloud?.songName || song.name,
-    artists: names.length ? names : [cloud?.artist],
+    artists: cloud?.artist && names.length <= 1 ? [cloud.artist] : names.length ? names : [cloud?.artist],
     album: cloud?.album || song.al?.name || song.album?.name,
     duration: Number(song.dt || song.duration || 0),
   };
@@ -99,21 +101,214 @@ async function lookup(ctx, track) {
   const songs = Array.isArray(response.result?.songs) ? response.result.songs : [];
   const found = uniqueMatch(track, songs.filter(Boolean).map(s => metadata(s)));
   if (found) return found;
-  // Read cloud metadata only. Never download, upload or share the user's audio.
-  const files = [];
+  const library = await readCloudIndex(ctx);
+  return library ? uniqueMatch(track, library.titles.get(norm(catalogTitle(track))) || []) : "";
+}
+
+let listing;
+export function clearCloudIndex() {
+  listing = null;
+}
+
+function cloudKey(user) {
+  return "catalogCloudIds." + user;
+}
+
+// Local, account-specific descriptions for otherwise untagged personal files.
+// No stream URLs or credentials are read from the sidecar. The cloud ID is
+// always authoritative for playback, likes and playlist writes.
+function localLabels(user) {
+  try {
+    const raw = host.files?.readText?.("cloud-labels-" + user + ".json");
+    if (raw) return JSON.parse(raw) || {};
+  } catch (_) { /* Missing or malformed labels do not block the cloud. */ }
+  return {};
+}
+
+export function cloudLyricId(value) {
+  if (!inMyCloud(value)) return "";
+  const id = host.storage.get("cloudLyrics." + account())?.[value];
+  return valid(id) ? String(id) : "";
+}
+
+export function inMyCloud(value) {
+  const user = account();
+  if (!user || !valid(value)) return false;
+  const ids = host.storage.get(cloudKey(user));
+  return Array.isArray(ids) && ids.includes(String(value));
+}
+
+async function readCloudIndex(ctx) {
+  const key = ctx.user + ":" + ctx.generation;
+  if (!listing || listing.key !== key || listing.until <= Date.now()) {
+    listing = { key, until: Date.now() + 300000, promise: loadCloudIndex(ctx) };
+  }
+  const current = listing;
+  try {
+    const index = await current.promise;
+    ctx.check();
+    if (!index && listing === current) clearCloudIndex();
+    return index;
+  } catch (error) {
+    if (listing === current) clearCloudIndex();
+    throw error;
+  }
+}
+
+// Only metadata leaves the user's cloud. Keep a small index in the plugin VM,
+// not a copy of the full cloud response or any file contents.
+async function loadCloudIndex(ctx) {
+  const titles = new Map(), byId = new Map();
+  const labels = localLabels(ctx.user);
+  const lyricIds = {};
   const deadline = Date.now() + 9000;
+  let offset = 0, expected;
   for (let page = 0; page < 10; page++) {
+    ctx.check();
     const timeoutMs = deadline - Date.now();
-    if (timeoutMs <= 0) break;
-    const res = await api("/api/v1/cloud/get", { limit: 500, offset: files.length }, { timeoutMs });
+    if (timeoutMs <= 0) return null;
+    const res = await api("/api/v1/cloud/get", { limit: 500, offset }, { timeoutMs, persist: false });
     ctx.check();
     if (!Array.isArray(res.data)) fail("failed", "网易云返回了无法识别的响应，请稍后重试");
-    for (const x of res.data) files.push(metadata(x.simpleSong || {}, x));
-    const more = res.hasMore == null ? Number(res.count) > files.length : res.hasMore === true || res.hasMore === 1;
-    if (!more) return uniqueMatch(track, files);
+    if (res.count != null) {
+      if (expected !== undefined && expected !== Number(res.count)) return null;
+      expected = Number(res.count);
+    }
+    for (const file of res.data) {
+      const song = file.simpleSong || {};
+      const row = metadata(song, file);
+      if (!valid(row.id) || !row.name) continue;
+      row.id = String(row.id);
+      row.artistRefs = (song.ar || song.artists || []).map(a => ({ id: a.id, name: a.name }));
+      const album = song.al || song.album || {};
+      row.albumId = album.id;
+      row.cover = [file.cover, album.picUrl, album.blurPicUrl].find(x => typeof x === "string" && /^https?:\/\//i.test(x));
+      const label = labels[row.id];
+      if (label && label.original === row.name && row.duration > 0 &&
+          Math.abs(row.duration - label.duration) <= 1500 && !row.artists.some(Boolean) &&
+          typeof label.name === "string" && label.name && Array.isArray(label.artists) &&
+          label.artists.length && label.artists.every(a => typeof a.name === "string" && a.name)) {
+        row.name = label.name;
+        row.artistRefs = label.artists.map(a => ({ id: valid(a.id) ? a.id : "", name: a.name }));
+        row.artists = row.artistRefs.map(a => a.name);
+        row.album = row.album || label.album;
+        if (valid(label.albumId)) row.albumId = label.albumId;
+        if (/^https:\/\/p\d+[a-z]?\.music\.126\.net\//i.test(label.cover)) row.cover = label.cover;
+        if (valid(label.lyricId)) lyricIds[row.id] = String(label.lyricId);
+      }
+      const title = norm(row.name);
+      if (!titles.has(title)) titles.set(title, []);
+      titles.get(title).push(row);
+      byId.set(row.id, row);
+    }
+    offset += res.data.length;
+    const more = res.hasMore == null ? expected > offset : res.hasMore === true || res.hasMore === 1;
+    if (!more) {
+      if (expected > offset) return null;
+      const key = "cloudLyrics." + ctx.user;
+      if (JSON.stringify(host.storage.get(key) || {}) !== JSON.stringify(lyricIds)) host.storage.set(key, lyricIds);
+      return { titles, byId };
+    }
     if (!res.data.length) break;
   }
-  return ""; // Incomplete list: allow manual association instead of guessing.
+  return null;
+}
+
+function markCloud(ctx, matched) {
+  if (!matched.size) return;
+  ctx.check();
+  const known = host.storage.get(cloudKey(ctx.user)) || [];
+  const ids = new Set([...known, ...matched]);
+  if (known.length !== ids.size) host.storage.set(cloudKey(ctx.user), [...ids].slice(-5000));
+}
+
+function fromCloud(row, track) {
+  const ar = row.artistRefs.some(a => a.name) ? row.artistRefs : row.artists.filter(Boolean).map(name => ({ name }));
+  const name = row.album || track?.album?.name;
+  const result = cloudTrack({
+    songId: row.id, songName: row.name, album: name,
+    cover: row.cover || track?.album?.imageUrl,
+    simpleSong: { ar, al: { id: row.albumId }, dt: row.duration || track?.duration },
+  });
+  if (!valid(row.albumId)) result.album.id = row.album ? "my-cloud:" + row.id : "";
+  return result;
+}
+
+export async function myCloudAlbum(value) {
+  const ctx = saveContext();
+  const library = await readCloudIndex(ctx);
+  const row = library?.byId.get(value.slice("my-cloud:".length));
+  if (!row?.album || !row.artists.some(Boolean)) fail("unavailable", "请先关联网易云歌曲");
+  const artistKey = x => x.artists.map(norm).sort().join("\n");
+  const album = fromCloud(row).album;
+  const tracks = [];
+  for (const item of library.byId.values()) {
+    if (norm(item.album) === norm(row.album) && artistKey(item) === artistKey(row)) {
+      tracks.push({ ...fromCloud(item), album });
+    }
+  }
+  markCloud(ctx, new Set(tracks.map(x => x.id)));
+  album.trackCount = tracks.length;
+  return { album, tracks };
+}
+
+function cloudHits(library, query, exact) {
+  const term = norm(query);
+  const matches = [];
+  for (const row of library.byId.values()) {
+    const title = norm(row.name);
+    const artists = row.artists.map(norm);
+    const base = title.replace(/\s*\(feat\.?\s+[^)]+\)$/i, "").replace(/^《([^》]+)》.*$/, "$1");
+    const full = artists.some(artist => [title, base].some(name =>
+      term === name + " " + artist || term === artist + " " + name));
+    const score = full ? 5 : term === title ? 4 : term === base ? 3 : artists.includes(term) ? 2 : 0;
+    if (!score && (exact || ![title, ...artists, norm(row.album)].some(value => value.includes(term)))) continue;
+    matches.push({ row, score });
+  }
+  matches.sort((a,b) => b.score - a.score);
+  return matches.map(x => x.row);
+}
+
+export async function searchCloud(query, offset) {
+  const ctx = saveContext();
+  const library = await readCloudIndex(ctx);
+  if (!library) fail("failed", "目录暂不可用");
+  const rows = cloudHits(library, query, false);
+  const tracks = rows.slice(offset, offset + 50).map(row => fromCloud(row));
+  markCloud(ctx, new Set(tracks.map(x => x.id)));
+  return { tracks, total: rows.length, more: rows.length > offset + tracks.length };
+}
+
+// Start the personal lookup alongside the submitted public catalog queries.
+// No cloud file, account data or extra search terms are sent to those catalogs.
+export async function matchCloudResults(query, source, offset, search) {
+  if (!account()) return search();
+  const ctx = saveContext();
+  const index = readCloudIndex(ctx).catch(() => null);
+  const own = !offset && (!source || source === "gd") ? index.then(library =>
+    library ? cloudHits(library, query, true).slice(0, 10).map(row => fromCloud(row)) : []) : undefined;
+  const [result, library] = await Promise.all([search(own), index]);
+  ctx.check();
+  if (!library || !result.tracks?.length) return result;
+  const links = read(ctx.user).links;
+  const matched = new Set();
+  const used = new Set(result.tracks.filter(x => valid(x.id)).map(x => x.id));
+  const tracks = result.tracks.map(track => {
+    if (library.byId.has(track.id)) {
+      matched.add(track.id);
+      return fromCloud(library.byId.get(track.id), track);
+    }
+    if (!isCatalogSong(track.id)) return track;
+    const candidates = library.titles.get(norm(catalogTitle(track))) || [];
+    const target = links[track.id] || uniqueMatch(track, candidates);
+    const row = library.byId.get(target);
+    if (!row || used.has(row.id)) return track;
+    used.add(row.id);
+    matched.add(row.id);
+    return fromCloud(row, track);
+  });
+  markCloud(ctx, matched);
+  return { ...result, tracks };
 }
 
 export async function prepareTracks(ctx, values, adding) {

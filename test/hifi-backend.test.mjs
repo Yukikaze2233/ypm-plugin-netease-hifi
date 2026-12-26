@@ -40,6 +40,7 @@ async function runtime(initialSettings = {}) {
     setTimeout: (fn, ms) => setTimeout(fn, Math.min(ms, 1)),
     host: {
       setting: (key) => env.settings[key] ?? "",
+      files: { readText: name => name === "cloud-labels-42.json" && env.labels ? JSON.stringify(env.labels) : null },
       t: (message) => message,
       storage: {
         get: (key) => store.get(key),
@@ -915,6 +916,118 @@ test("GD 的有损档位与仅无损冲突时直接使用网易云，关闭限�
 
 const jooxRow = { id: "fixture+A==", name: "Outside", artist: ["Band"], album: "Test", source: "joox" };
 const biliRow = { id: "BV1234567890", name: "Concert", artist: ["Channel"], source: "bilibili" };
+
+async function ownedFixture() {
+  const r = await gdRuntime({ gdSearch:"true", hifiShowToast:"true" });
+  r.store.set("cookies", { MUSIC_U:"fixture" });
+  r.store.set("account", { id:"42" });
+  const song = { songId:"901", songName:"风铃", artist:"林乐", album:"春风",
+    simpleSong:{ id:345, ar:[{id:21,name:"林乐"}], al:{picUrl:"https://p1.music.126.net/fixture.jpg"}, dt:123000 } };
+  r.env.cloud=[song];
+  r.env.reply=(url,init,body)=>{
+    if (url.startsWith(gdApi)) {
+      if (r.env.down) return new Error("offline");
+      if (new URL(url).searchParams.get("source")!=="joox") return [];
+      return [{...jooxRow,name:"風鈴",artist:["林樂"],album:"春風"}];
+    }
+    if (url.endsWith("/eapi/v1/cloud/get")) return {code:200,data:r.env.cloud,count:r.env.cloud.length,hasMore:false};
+    if (url.endsWith("/eapi/song/enhance/player/url/v1")) return {code:200,data:[official]};
+    if (url.endsWith("/eapi/song/lyric")) return {code:200,lrc:{lyric:"[00:00.00]Test"}};
+    if (url.endsWith("/eapi/cloudsearch/pc")) {
+      return {code:200,result:{songs:[{id:100+body.offset,name:"Other "+body.offset}],songCount:2}};
+    }
+    return {code:200};
+  };
+  return {r,song};
+}
+
+test("按简繁歌名、歌手和专辑匹配个人云盘，直接用上传 ID 播放、取词、收藏与添加歌单", async()=>{
+  const {r}=await ownedFixture();
+  const [track]=(await r.plugin.search({query:"joox: example"})).tracks;
+  assert.equal(track.id,"901");
+  assert.equal(track.unavailable,false);
+  assert.equal(track.name,"风铃");
+  assert.equal(track.duration,123000);
+  assert.equal(track.album.imageUrl,"https://p1.music.126.net/fixture.jpg");
+  assert.equal(track.album.id,"my-cloud:901");
+  assert.equal((await r.plugin.stream(track)).url,official.url);
+  assert.equal(r.requests.at(-1).payload.ids,'["901"]');
+  assert.equal((await r.plugin.lyrics(track)).lrc,"[00:00.00]Test");
+  assert.equal(r.requests.at(-1).payload.id,"901");
+  await r.plugin.like({id:track.id,on:true});
+  assert.equal(r.requests.at(-1).payload.trackId,"901");
+  await r.plugin.addToPlaylist({id:"42",trackIds:[track.id]});
+  assert.equal(r.requests.at(-1).payload.trackIds,'["901"]');
+  assert.equal(gdCalls(r).length,1);
+  assert.equal(r.opened.length,0);
+  assert.ok(!r.requests.some(q=>q.url.includes("/upload")));
+  r.plugin.menuAction({id:"hifi-status",track});
+  assert.match(r.toasts.at(-1),/我的云盘/);
+});
+
+test("GD 不可用仍可找到已有文件，单独查云盘不广播关键词，个人专辑只含对应艺人", async()=>{
+  const {r,song}=await ownedFixture();
+  r.env.cloud.push({...song,songId:"902",songName:"夜色"},{...song,songId:"903",songName:"天光",artist:"他人",simpleSong:{dt:34000}});
+  r.env.down=true;
+  const mixed=await r.plugin.search({query:"gd: 風鈴 - 林樂"});
+  assert.deepEqual(json(mixed.tracks).map(x=>x.id),["901"]);
+  const count=r.requests.length;
+  const cloud=await r.plugin.search({query:"cloud: 风铃"});
+  const album=await r.plugin.album(cloud.tracks[0].album);
+  assert.deepEqual(json(album.tracks).map(x=>x.id),["901","902"]);
+  assert.equal(album.album.trackCount,2);
+  assert.equal(r.requests.length,count);
+  assert.equal(gdCalls(r).length,3);
+  assert.ok(gdCalls(r).every(q=>q.init.credentials==="omit"&&!q.init.headers));
+});
+
+test("同名异版和多条云盘匹配不替换外站条目；切换账号丢弃个人索引",async()=>{
+  const {r,song}=await ownedFixture();
+  r.env.cloud.push({...song,songId:"902"});
+  assert.ok((await r.plugin.search({query:"joox: example"})).tracks[0].unavailable);
+  r.store.set("account",{id:"99"});
+  r.env.cloud=[{...song,album:"另一个版本"}];
+  assert.ok((await r.plugin.search({query:"joox: example"})).tracks[0].unavailable);
+  assert.equal(r.requests.filter(x=>x.url.endsWith("/eapi/v1/cloud/get")).length,2);
+  r.store.delete("cookies");
+  await assert.rejects(r.plugin.search({query:"cloud: example"}),{code:"signIn"});
+});
+
+test("插入云盘结果不改变后续网易云偏移，不在下一页重复添加云盘条目",async()=>{
+  const {r}=await ownedFixture();
+  const a=await r.plugin.search({query:"风铃"});
+  assert.deepEqual(json(a.tracks).map(x=>x.id),["901","100"]);
+  assert.equal(a.more,true);
+  const b=await r.plugin.search({query:"风铃",offset:a.tracks.length});
+  assert.deepEqual(json(b.tracks).map(x=>x.id),["101"]);
+  assert.equal(b.more,false);
+  assert.equal(b.total,3);
+});
+
+test("本地补全只对绑定文件生效，歌词编号不会被用于播放或收藏",async()=>{
+  const {r}=await ownedFixture();
+  const raw={songId:"999",songName:"《Example》raw",simpleSong:{dt:180000}};
+  r.env.cloud=[raw];
+  r.env.labels={"999":{original:raw.songName,name:"Example (feat. Test)",duration:180000,album:"Record",
+    albumId:"14",artists:[{id:"888",name:"Band"}],lyricId:"778",cover:"https://p1.music.126.net/test.jpg"}};
+  const result=await r.plugin.search({query:"gd: Example"});
+  const track=result.tracks[0];
+  assert.equal(track.id,"999");
+  assert.equal(track.album.id,"14");
+  assert.equal(track.artists[0].name,"Band");
+  await r.plugin.lyrics(track);
+  assert.equal(r.requests.at(-1).payload.id,"778");
+  await r.plugin.stream(track);
+  assert.equal(r.requests.at(-1).payload.ids,'["999"]');
+  await r.plugin.like({id:track.id,on:true});
+  assert.equal(r.requests.at(-1).payload.trackId,"999");
+  r.env.cloud=[{...raw,songName:"Different"}];
+  r.plugin.menuAction({id:"hifi-clear-cache"});
+  const other=await r.plugin.search({query:"cloud: Different"});
+  assert.equal(other.tracks[0].name,"Different");
+  await r.plugin.lyrics(other.tracks[0]);
+  assert.equal(r.requests.at(-1).payload.id,"999");
+});
 
 async function saveFixture() {
   const r = await runtime();
