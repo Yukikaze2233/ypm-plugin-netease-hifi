@@ -25,6 +25,7 @@ async function runtime() {
       storage: { get: (key) => store.get(key), set: (key, value) => store.set(key, value), remove: (key) => store.delete(key) },
       crypto: { md5: () => "fixture", aesEcbEncrypt: (_, text) => { payload = JSON.parse(text.split("-36cd479b6b5-")[1]); return "fixture"; } },
       signInPrompt: () => {},
+      ui: { toast: message => { env.toast = message; } },
     },
     fetch: async (url) => {
       // 并发调用会覆盖共享的 payload，进入时同步快照。
@@ -52,6 +53,85 @@ function login(r) {
   r.store.set("cookies", { MUSIC_U: "fixture-session" });
   r.store.set("account", { id: "42", name: "测试用户" });
 }
+
+async function cloudFixture(options = {}) {
+  const r = await runtime();
+  login(r);
+  r.store.set("likedListId", "555");
+  r.store.set("catalogCloudIds.42", ["765"]);
+  r.present = !!options.present;
+  r.writes = [];
+  r.env.reply = (p, url) => {
+    if (url.endsWith("/radio/like")) return { code: options.error ?? 400 };
+    if (url.endsWith("/cloud/get/byids")) {
+      assert.deepEqual(json(p.songIds), ["765"]);
+      return { code: 200, data: [{ songId: options.stale ? 123 : 765 }] };
+    }
+    if (url.endsWith("/playlist/detail")) {
+      if (options.switch) r.store.set("account", { id: "43" });
+      return { code: 200, playlist: { id: 555, specialType: options.type ?? 5,
+        creator: { userId: options.owner || 42 }, trackIds: r.present ? [{ id: 765 }] : [] } };
+    }
+    if (url.endsWith("/playlist/manipulate/tracks")) {
+      r.writes.push([p.op, p.pid, p.trackIds, p.imme]);
+      if (!options.staleRead) r.present = p.op === "add";
+      return { code: 200 };
+    }
+    if (url.endsWith("/song/like/get")) return { code: 200, ids: r.present ? [765] : [] };
+    if (url.endsWith("/cloud/get")) return { code: 200, count: 2, data: [
+      {songName:"Demo", songId:765, fileName:"Demo.mp3"},
+      {songName:"Demo", songId:766, fileName:"Demo.flac"},
+    ] };
+    if (url.endsWith("/player/url/v1")) {
+      return { code: 200, data: [{ url: "https://example.test/a", br:128030, sr:48000, type:"mp3", level:"standard" }] };
+    }
+    throw Error("Unexpected request " + url);
+  };
+  return r;
+}
+
+test("云盘红心 400 仅操作本人的红心歌单，回读后刷新喜欢状态", async () => {
+  const r = await cloudFixture();
+  for (const on of [true, true, false]) {
+    await r.plugin.like({ id: "765", on });
+    assert.equal((await r.plugin.isLiked({ids:["765"]}))["765"], on);
+  }
+  assert.deepEqual(r.writes, [["add","555",'["765"]',"true"],["del","555",'["765"]',"true"]]);
+});
+
+test("非云盘或非业务 400 不改用歌单", async () => {
+  for (const [id, error] of [["123",400], ["765",301], ["765",405], ["765",500]]) {
+    const r = await cloudFixture({ error });
+    await assert.rejects(r.plugin.like({ id, on:true }));
+    assert.equal(r.requests.length, 1);
+    assert.equal(r.writes.length, 0);
+  }
+});
+
+test("云盘编号失效、账号切换、错误歌单都不能触发写入", async () => {
+  for (const option of [{stale:true},{switch:true},{owner:30},{type:0}]) {
+    const r = await cloudFixture(option);
+    await assert.rejects(r.plugin.like({id:"765", on:true}));
+    assert.equal(r.writes.length, 0);
+  }
+});
+
+test("回读未确认时不重复写入，不误报成功", async () => {
+  const r = await cloudFixture({staleRead:true});
+  await assert.rejects(r.plugin.like({id:"765", on:true}), /未能确认/);
+  assert.equal(r.writes.length, 1);
+});
+
+test("同分云盘结果优先显示 FLAC，MP3 状态按播放返回值展示", async () => {
+  const r = await cloudFixture();
+  r.store.delete("catalogCloudIds.42");
+  const hits = await r.plugin.search({query:"cloud: Demo"});
+  assert.deepEqual(json(hits.tracks.map(x=>x.id)), ["766","765"]);
+  await r.plugin.stream({id:"765"});
+  r.env.toast = "";
+  await r.plugin.menuAction({id:"hifi-status",track:hits.tracks[1]});
+  assert.match(r.env.toast, /MP3 · 128 kbps · 48 kHz/);
+});
 
 // 红心歌单 555：101(甲)、102(乙+群星) 随歌单详情返回，103(甲) 走歌曲详情补齐。
 function likedReply(p, url) {

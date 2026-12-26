@@ -4,8 +4,8 @@ const ORIGIN = "https://interfacepc.music.163.com";
 const KEY = "e82ckenh8dichen8";
 const SEPARATOR = "-36cd479b6b5-";
 
-export function fail(code, message, retryable = false) {
-  throw Object.assign(new Error(t(message)), { code, retryable });
+export function fail(code, message, retryable = false, upstreamCode = undefined) {
+  throw Object.assign(new Error(t(message)), { code, retryable, upstreamCode });
 }
 
 export function id(value) {
@@ -90,7 +90,7 @@ export async function api(path, data = {}, options = {}) {
   if (!options.raw && code !== 200) {
     if ([301, 302, 401].includes(code)) fail("signIn", "网易云登录已失效，请重新登录");
     if (code === -462 || code === 405) fail("failed", "网易云要求安全验证，请先在网易云官方客户端完成验证，再稍后扫码重试");
-    fail("failed", t("网易云请求失败（{code}）：{message}", { code, message: String(result.message || result.msg || t("请稍后重试")).slice(0, 180) }));
+    fail("failed", t("网易云请求失败（{code}）：{message}", { code, message: String(result.message || result.msg || t("请稍后重试")).slice(0, 180) }), false, code);
   }
   const cookies = { ...jar };
   for (const line of response.headers.getSetCookie()) {
@@ -151,6 +151,29 @@ export async function report(logs) {
   } catch (_) {
     return false;
   }
+}
+
+// Used for a single personal cloud track, never an unverified bulk operation.
+export async function setOwnedPlaylistTrack(ctx, pid, trackId, on, specialType = 5) {
+  const contains = async () => {
+    ctx.check();
+    const { playlist: p } = await api("/api/v6/playlist/detail", { id: id(pid), n: 0, s: 0 });
+    ctx.check();
+    const owner = String(p?.creator?.userId || p?.userId || "");
+    if (!p || String(p.id) !== pid || Number(p.specialType) !== specialType ||
+        owner !== ctx.user || (p.userId && String(p.userId) !== ctx.user) || !Array.isArray(p.trackIds) ||
+        Number(p.trackCount) > p.trackIds.length) fail("failed", "网易云返回了无法识别的响应，请稍后重试");
+    return p.trackIds.some(row => String(row.id) === trackId);
+  };
+  if (await contains() === on) return;
+  ctx.check();
+  await api("/api/playlist/manipulate/tracks", {
+    op: on ? "add" : "del", pid, trackIds: JSON.stringify([id(trackId)]), imme: "true",
+  });
+  // Give eventual consistency a moment. Never repeat the write.
+  if (await contains() === on) return;
+  await new Promise(resolve => setTimeout(resolve, 1200));
+  if (await contains() !== on) fail("failed", "未能确认歌单更新，请刷新后查看");
 }
 
 export async function verify(cookies = session(), checkCurrent = () => {}) {

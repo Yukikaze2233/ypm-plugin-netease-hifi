@@ -28,6 +28,16 @@ Unresolved tracks appear in **Pending matches** for the current account on this 
 
 Automatic lookup checks up to 50 catalog results and ten cloud pages. A partial cloud listing cannot trigger an automatic match. Removing a local link leaves remote likes and playlists unchanged. Site search shortcuts cannot be saved as tracks. No external recordings or playback links are uploaded.
 
+## Upload a local FLAC on Windows
+
+Sign in to the hybrid source in YesPlayMusic. From the source package, run `scripts/Upload-FLAC.cmd` with Node.js 24 and Windows PowerShell 5.1. Check the account, choose a local FLAC you have permission to store, and click Upload. The default action only adds it to your NetEase cloud. The dropdown also offers a heart or one of your own playlists.
+
+The standalone helper reads the active plugin session locally, verifies the account with NetEase and sends the original file over HTTPS using a separate upload token. It leaves the plugin login and local files unchanged. It accepts no third-party URLs. The selected playlist action runs only after matching the cloud ID, filename and size. If verification fails, check the cloud and playlist before retrying. Service behavior may change.
+
+Search for `cloud: title`. Clear the Hi-Fi matching cache from the track menu if needed. FLAC filenames take priority among equally relevant personal results. The playback status shows available stream specifications. These do not prove mastering quality.
+
+When the heart endpoint returns application code 400 for a personal upload, the plugin verifies the cloud file and the owner's special playlist. It updates that playlist with the exact same ID and checks the result.
+
 ## Cross-platform song search
 
 When signed in, regular mixed search and `gd:` prioritize matching personal cloud tracks. Double-click to play the cloud file in YesPlayMusic. Likes and playlist additions use the uploaded song ID. No audio is uploaded from discovery links. Lyrics use the service's timed text or embedded cloud lyrics where available. For missing album IDs, the album page lists personal tracks with the same album and artists.

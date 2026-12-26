@@ -102,7 +102,9 @@ async function lookup(ctx, track) {
   const found = uniqueMatch(track, songs.filter(Boolean).map(s => metadata(s)));
   if (found) return found;
   const library = await readCloudIndex(ctx);
-  return library ? uniqueMatch(track, library.titles.get(norm(catalogTitle(track))) || []) : "";
+  const match = library ? uniqueMatch(track, library.titles.get(norm(catalogTitle(track))) || []) : "";
+  if (match) markCloud(ctx, new Set([match]));
+  return match;
 }
 
 let listing;
@@ -179,6 +181,7 @@ async function loadCloudIndex(ctx) {
       const row = metadata(song, file);
       if (!valid(row.id) || !row.name) continue;
       row.id = String(row.id);
+      row.flac = /\.flac$/i.test(file.fileName || "");
       row.artistRefs = (song.ar || song.artists || []).map(a => ({ id: a.id, name: a.name }));
       const album = song.al || song.album || {};
       row.albumId = album.id;
@@ -214,7 +217,7 @@ async function loadCloudIndex(ctx) {
   return null;
 }
 
-function markCloud(ctx, matched) {
+export function markCloud(ctx, matched) {
   if (!matched.size) return;
   ctx.check();
   const known = host.storage.get(cloudKey(ctx.user)) || [];
@@ -265,7 +268,8 @@ function cloudHits(library, query, exact) {
     if (!score && (exact || ![title, ...artists, norm(row.album)].some(value => value.includes(term)))) continue;
     matches.push({ row, score });
   }
-  matches.sort((a,b) => b.score - a.score);
+  // Break relevance ties by file format without merging editions or changing IDs.
+  matches.sort((a,b) => b.score - a.score || Number(b.row.flac) - Number(a.row.flac));
   return matches.map(x => x.row);
 }
 

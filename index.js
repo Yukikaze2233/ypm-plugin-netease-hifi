@@ -1,9 +1,9 @@
-import { api, dropLikedCover, fail, id, hasSession, report, requireAccount, resetSession, verify } from "./client.js";
+import { api, dropLikedCover, fail, id, hasSession, report, requireAccount, resetSession, setOwnedPlaylistTrack, verify } from "./client.js";
 import * as model from "./models.js";
 import { t } from "./i18n.js";
 import { catalogLink, catalogMenu, catalogSearch, clearCatalogCache, isCatalogSong, parseCatalogQuery } from "./catalog.js";
 import {
-  clearCloudIndex, cloudLyricId, inMyCloud, linkedIds, matchCloudResults, myCloudAlbum, pendingPage,
+  clearCloudIndex, cloudLyricId, inMyCloud, linkedIds, markCloud, matchCloudResults, myCloudAlbum, pendingPage,
   prepareTracks, saveAction, saveContext, saveMenu, savedTracks, searchCloud,
 } from "./catalog-save.js";
 import {
@@ -485,12 +485,30 @@ export async function library({ kind = "tracks", offset = 0 }) {
   return { [kind]: [], more: false };
 }
 
+// Some uploads reject radio/like with application code 400. Only edit the
+// verified owner's special playlist, using the same personal cloud song ID.
+async function setCloudHeart(ctx, trackId, on, original) {
+  ctx.check();
+  const { data } = await api("/api/v1/cloud/get/byids", { songIds: [trackId] });
+  ctx.check();
+  if (!Array.isArray(data) || !data.some(file => String(file.songId) === trackId)) throw original;
+  const pid = await likedPlaylistId({ id: ctx.user });
+  ctx.check();
+  if (!pid) throw original;
+  await setOwnedPlaylistTrack(ctx, pid, trackId, on);
+}
+
 export async function like({ id: value, on }) {
   const ctx = saveContext();
   const pairs = await prepareTracks(ctx, [value], Boolean(on));
   ctx.check();
   const trackId = pairs.get(String(value));
-  await api("/api/radio/like", { alg: "itembased", trackId, like: Boolean(on), time: "3" });
+  try {
+    await api("/api/radio/like", { alg: "itembased", trackId, like: Boolean(on), time: "3" });
+  } catch (error) {
+    if (error.upstreamCode !== 400 || !inMyCloud(trackId)) throw error;
+    await setCloudHeart(ctx, trackId, Boolean(on), error);
+  }
   ctx.check();
   if (on) savedTracks(ctx, pairs);
   invalidateLikes();
@@ -974,12 +992,14 @@ async function styleTab(name) {
 }
 
 async function cloudPage(page) {
-  requireAccount();
+  const ctx = saveContext();
   const rawOffset = page === "cloud" ? "0" : page.slice(6);
   if (!/^\d+$/.test(rawOffset) || !Number.isSafeInteger(Number(rawOffset))) fail("unsupported", "不支持这个发现页面");
   const offset = Number(rawOffset);
   const j = await api("/api/v1/cloud/get", { limit: PAGE, offset });
+  ctx.check();
   if (!Array.isArray(j.data)) fail("failed", "网易云返回了无法识别的响应，请稍后重试");
+  markCloud(ctx, new Set(j.data.map(x => String(x.songId)).filter(x => /^[1-9]\d*$/.test(x))));
   const next = offset + j.data.length;
   const more = j.data.length > 0 && (j.hasMore == null ? Number(j.count) > next : j.hasMore === true || j.hasMore === 1);
   const sections = [{ title: t("我的云盘"), tracks: j.data.map((x) => model.cloudTrack(x)), empty: t("云盘中还没有歌曲") }];
@@ -1069,8 +1089,11 @@ export async function stream({ id: value, quality = "high" }) {
       const alternate = await resolveHiFiStream(songId, null, cfg, { raw: s, stream: official });
       if (alternate) return alternate;
     }
-    recordStreamSource(songId, { source: "netease", quality: official.quality, type: official.type });
-    if (owned && cfg.showToast) showToast(t("我的云盘") + " · " + official.type.toUpperCase());
+    const label = owned ? [t("我的云盘"), official.type.toUpperCase(),
+      official.bitRate > 0 ? Math.round(official.bitRate / 1000) + " kbps" : "",
+      s.sr > 0 ? s.sr / 1000 + " kHz" : ""].filter(Boolean).join(" · ") : "";
+    recordStreamSource(songId, { source: "netease", quality: official.quality, type: official.type, label });
+    if (owned && cfg.showToast) showToast(label);
     return official;
   }
   if (!owned && cfg.library && cfg.tryUnavailable) {
@@ -1267,7 +1290,7 @@ export function menuAction({ id: action, track } = {}) {
     const status = songId ? getTrackHiFiStatus(songId) : null;
     let message;
     if (inMyCloud(songId)) {
-      message = [t("我的云盘"), String(status?.type || "").toUpperCase(), status?.quality].filter(Boolean).join(" · ");
+      message = status?.source === "netease" && status.label ? status.label : t("我的云盘");
     } else if (status?.backend === "gdstudio") {
       message = status.label;
     } else if (status?.source === "hifi") {
